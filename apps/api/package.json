@@ -1,0 +1,7 @@
+{
+  "name": "@siwq/api",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Sign in with QES — verification backend (scaffold)",
+  "type": "module"
+}

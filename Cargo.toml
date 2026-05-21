@@ -1,0 +1,17 @@
+# Sign in with QES — Rust workspace.
+#
+# Lives inside the pnpm monorepo: this `Cargo.toml` governs the Rust
+# crates under `crates/`; `pnpm-workspace.yaml` governs the JS/TS
+# packages and apps.
+[workspace]
+members = ["crates/*"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+repository = "https://github.com/alik-eth/sign-in-with-qes"
+
+[profile.release]
+lto = true

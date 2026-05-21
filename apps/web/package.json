@@ -1,0 +1,10 @@
+{
+  "name": "@siwq/web",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Sign in with QES — frontend (scaffold)",
+  "type": "module",
+  "dependencies": {
+    "@siwq/prover": "workspace:*"
+  }
+}

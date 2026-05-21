@@ -1,0 +1,10 @@
+{
+  "name": "sign-in-with-qes",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Web2 user authentication via QES (Qualified Electronic Signature) — client-side ZK proof, server learns only a pseudonymous enrollment nullifier.",
+  "packageManager": "pnpm@9.0.0",
+  "scripts": {
+    "build:prover": "pnpm --filter @siwq/prover build"
+  }
+}
