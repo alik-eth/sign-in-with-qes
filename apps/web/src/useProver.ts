@@ -23,6 +23,7 @@ import type {
   ProveResult,
   ProverRequest,
   ProverResponse,
+  VerificationMode,
 } from './types';
 import {
   requestChallenge,
@@ -134,7 +135,7 @@ export function useProver(ctx: OidcContext): UseProver {
 
   /** Run the worker prove for a signed `.p7s`; resolves with the ProveResult. */
   const proveInWorker = useCallback(
-    (p7sBytes: Uint8Array, context: string) =>
+    (p7sBytes: Uint8Array, context: string, mode: VerificationMode) =>
       new Promise<ProveResult>((resolve, reject) => {
         const worker = new Worker(
           new URL('./prover.worker.ts', import.meta.url),
@@ -163,7 +164,7 @@ export function useProver(ctx: OidcContext): UseProver {
         worker.onerror = (e) =>
           reject(new Error(e.message || 'prover worker crashed'));
 
-        const req: ProverRequest = { type: 'prove', p7sBytes, context };
+        const req: ProverRequest = { type: 'prove', p7sBytes, context, mode };
         // Transfer the large p7s buffer zero-copy.
         worker.postMessage(req, [p7sBytes.buffer]);
       }),
@@ -206,7 +207,7 @@ export function useProver(ctx: OidcContext): UseProver {
       }, 100);
       setState((s) => ({ ...s, status: 'loading-wasm' }));
 
-      const prove = await proveInWorker(p7sBytes, challenge.context);
+      const prove = await proveInWorker(p7sBytes, challenge.context, ctx.mode);
       killWorker();
 
       // 5. Submit the proof to the IdP. The IdP resolves a redirect back to

@@ -13,6 +13,8 @@
  * an explainer instead of a broken sign-in.
  */
 
+import type { VerificationMode } from './types';
+
 /** The authorization context the `/authorize` page was served with. */
 export interface OidcContext {
   /** The relying party's client id. */
@@ -33,6 +35,12 @@ export interface OidcContext {
   challenge_url: string;
   /** Endpoint to `POST` the QES proof. */
   submit_url: string;
+  /**
+   * The relying party's verification mode (3a) — `regular` (v16 circuit) or
+   * `privacy` (schema-17 circuit). Drives which prover `apps/web` runs.
+   * Absent / unrecognised → `regular` (a pre-3a IdP, or the fallback page).
+   */
+  mode: VerificationMode;
 }
 
 /** Id of the JSON island the `/authorize` page embeds. */
@@ -69,6 +77,8 @@ export function readOidcContext(): OidcContext | null {
             : 'S256',
         challenge_url: c.challenge_url,
         submit_url: c.submit_url,
+        // Unrecognised / absent → `regular` (a pre-3a IdP serves no `mode`).
+        mode: c.mode === 'privacy' ? 'privacy' : 'regular',
       };
     }
   } catch {

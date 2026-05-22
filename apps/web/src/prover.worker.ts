@@ -6,12 +6,17 @@
  * + public blob back. Seeded from `crates/longfellow/wasm-harness/worker.js`
  * (eager `init()`, zero-copy buffer transfer).
  *
- * Calls the real `p7s_prove(p7s_bytes, challenge)`: it parses the user's
- * `.p7s`, builds the v16 witness, runs the Longfellow prover, and returns the
- * proof, the canonical public blob, and the decoded public outputs (`nonce` /
- * `enroll_nullifier` / `issuer_pk`).
+ * Mode-branched (3a): `regular` calls `p7s_prove` (v16 circuit, schema 16,
+ * carries `enroll_nullifier`); `privacy` calls `p7s_prove_privacy` (schema-17
+ * circuit, personhood only, no nullifier). Both parse the user's `.p7s`,
+ * build the binding-JSON witness, run the Longfellow prover, and return the
+ * proof, the canonical public blob, and the decoded public outputs.
  */
-import init, { p7s_prove, wasm_memory_bytes } from '@siwq/prover';
+import init, {
+  p7s_prove,
+  p7s_prove_privacy,
+  wasm_memory_bytes,
+} from '@siwq/prover';
 import type { ProverRequest, ProverResponse } from './types';
 
 // `self` in a dedicated worker is structurally a `Worker` (postMessage with a
@@ -43,21 +48,40 @@ ctx.onmessage = async (e: MessageEvent<ProverRequest>) => {
 
     const t0 = performance.now();
 
-    // Real prove. The 2nd arg is the binding JSON's `context` as literal
-    // UTF-8 bytes — `build_witness` does a byte-exact compare
-    // (`P7sError::ContextMismatch` on mismatch). v16 removed `holder_seed`:
-    // the QES is the sole credential, the prover takes no client secret.
-    const result = p7s_prove(
-      req.p7sBytes,
-      new TextEncoder().encode(req.context),
-    );
-    // wasm-bindgen getters are properties returning owned `Uint8Array`s.
-    const proof = result.proof;
-    const publicBlob = result.public_blob;
-    // Diagnostic: the public blob is `schema_version:u32-LE ‖ …`. A v16 build
-    // emits 165 B / schema 16; a stale v15 pkg emits 229 B / schema 15 — which
-    // the v16 server rejects on `/auth/verify`. Logging it here makes a
-    // schema skew obvious at the prove site, before the round trip.
+    // The `challenge` arg is the binding JSON's `context` as literal UTF-8
+    // bytes — `build_witness` does a byte-exact compare
+    // (`P7sError::ContextMismatch` on mismatch). The QES is the sole
+    // credential; the prover takes no client secret.
+    const challengeBytes = new TextEncoder().encode(req.context);
+
+    // Mode branch (3a): privacy runs the schema-17 prover — personhood only,
+    // no `enroll_nullifier`; regular runs the v16 prover. The `.p7s` parsing
+    // and binding-JSON witness are identical across modes. wasm-bindgen
+    // getters return owned `Uint8Array`s; `free()` releases the result.
+    let proof: Uint8Array;
+    let publicBlob: Uint8Array;
+    let nonce: string;
+    let enrollNullifier: string | null;
+    if (req.mode === 'privacy') {
+      const r = p7s_prove_privacy(req.p7sBytes, challengeBytes);
+      proof = r.proof;
+      publicBlob = r.public_blob;
+      nonce = toHex(r.nonce);
+      enrollNullifier = null; // the privacy circuit emits no nullifier
+      r.free();
+    } else {
+      const r = p7s_prove(req.p7sBytes, challengeBytes);
+      proof = r.proof;
+      publicBlob = r.public_blob;
+      nonce = toHex(r.nonce);
+      enrollNullifier = toHex(r.enroll_nullifier);
+      r.free();
+    }
+
+    // Diagnostic: the public blob is `schema_version:u32-LE ‖ …`. Regular
+    // (v16) emits 165 B / schema 16; privacy emits 133 B / schema 17. A
+    // schema the server does not expect for the client's mode is rejected —
+    // logging it here makes a skew obvious before the round trip.
     const blobSchema =
       publicBlob.length >= 4
         ? new DataView(publicBlob.buffer, publicBlob.byteOffset, 4).getUint32(
@@ -66,15 +90,10 @@ ctx.onmessage = async (e: MessageEvent<ProverRequest>) => {
           )
         : -1;
     console.info(
-      `[prover.worker] public_blob: ${publicBlob.length} B; ` +
+      `[prover.worker] mode = ${req.mode}; public_blob: ${publicBlob.length} B; ` +
         `schema = ${blobSchema}`,
     );
-    const nonce = toHex(result.nonce);
-    const enrollNullifier = toHex(result.enroll_nullifier);
-    // `result.issuer_pk` is also available — kept internal (the server
-    // checks the issuer against its QTSP trusted list off-circuit).
     const fixture = false;
-    result.free(); // release the wasm-side result object promptly
 
     const proveMs = performance.now() - t0;
     // wasm memory only grows, so reading it now yields this run's peak.

@@ -97,9 +97,11 @@ function Stepper({ status }: { status: FlowStatus }) {
 
 function StartPanel({
   clientName,
+  mode,
   onBegin,
 }: {
   clientName: string;
+  mode: OidcContext['mode'];
   onBegin: () => void;
 }) {
   return (
@@ -108,8 +110,19 @@ function StartPanel({
         <strong>{clientName}</strong> uses Sign in with QES. Authenticate with
         your <strong>qualified electronic signature</strong>: we prepare a short
         document for you to sign in your national eID / QES application, and your
-        browser builds a zero-knowledge proof locally. {clientName} receives only
-        a pseudonymous identifier — never your identity.
+        browser builds a zero-knowledge proof locally.{' '}
+        {mode === 'privacy' ? (
+          <>
+            {clientName} learns only that you are a real person holding a valid
+            signature — no identifier, no account, nothing that links your
+            visits.
+          </>
+        ) : (
+          <>
+            {clientName} receives only a pseudonymous identifier — never your
+            identity.
+          </>
+        )}
       </p>
       <button className="btn" onClick={onBegin}>
         Begin sign-in
@@ -336,6 +349,7 @@ function SignInApp({ ctx }: { ctx: OidcContext }) {
       {prover.status === 'idle' && (
         <StartPanel
           clientName={ctx.client_name}
+          mode={ctx.mode}
           onBegin={() => void prover.begin()}
         />
       )}

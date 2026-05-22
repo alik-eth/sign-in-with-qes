@@ -11,6 +11,13 @@
  * credential; the prover takes no client-side secret.)
  */
 
+/**
+ * Per-client verification mode (3a) — selects which prover circuit runs.
+ * `regular` is the v16 circuit (schema 16, `enroll_nullifier` + account);
+ * `privacy` is the schema-17 circuit (personhood only, no nullifier).
+ */
+export type VerificationMode = 'regular' | 'privacy';
+
 /** A fresh authentication challenge from `POST /auth/challenge`. */
 export interface Challenge {
   /** Opaque id, echoed back in the verify request. */
@@ -43,8 +50,11 @@ export interface ProveResult {
   publicBlob: Uint8Array;
   /** 32-byte freshness nonce, hex — UI display only. */
   nonce: string;
-  /** Person-level pseudonym, hex — UI display only. */
-  enrollNullifier: string;
+  /**
+   * Person-level pseudonym, hex — UI display only. `null` in privacy mode:
+   * the schema-17 privacy circuit emits no `enroll_nullifier`.
+   */
+  enrollNullifier: string | null;
   /** Wall-clock prove duration (ms). */
   proveMs: number;
   /** Peak wasm linear memory observed for the run (bytes). */
@@ -66,9 +76,14 @@ export interface ProverRequest {
   p7sBytes: Uint8Array;
   /**
    * Verifier context string — its UTF-8 bytes are the `challenge` (2nd)
-   * argument to `p7s_prove`.
+   * argument to `p7s_prove` / `p7s_prove_privacy`.
    */
   context: string;
+  /**
+   * Verification mode — `regular` runs `p7s_prove` (v16 circuit), `privacy`
+   * runs `p7s_prove_privacy` (schema-17 circuit).
+   */
+  mode: VerificationMode;
 }
 
 /** Worker → main thread. */
