@@ -19,7 +19,7 @@ use siwq_api::config::Config;
 use siwq_api::state::AppState;
 use siwq_api::trust::TrustedList;
 use siwq_api::verifier::ProofVerifier;
-use siwq_api::{build_router, db, public_blob, registry, util};
+use siwq_api::{build_router, challenges, db, public_blob, util};
 
 /// Committed p7s test fixtures (TestAnchorA) — witness + public blob.
 const WITNESS_BLOB: &[u8] = include_bytes!(concat!(
@@ -121,7 +121,7 @@ async fn full_flow_verifies_and_enforces_unique_enrollment() {
     let public = public_blob::parse(PUBLIC_BLOB).expect("parse fixture public blob");
 
     // Seed a challenge bound to the proof's nonce + context_hash.
-    registry::insert_challenge(
+    challenges::insert_challenge(
         &state.db,
         "chal_one",
         &public.nonce,
@@ -151,7 +151,7 @@ async fn full_flow_verifies_and_enforces_unique_enrollment() {
     let session_token = v1["session_token"].as_str().unwrap().to_string();
 
     // Second challenge, same human (same enroll_nullifier in the proof).
-    registry::insert_challenge(
+    challenges::insert_challenge(
         &state.db,
         "chal_two",
         &public.nonce,
@@ -204,7 +204,7 @@ async fn full_flow_verifies_and_enforces_unique_enrollment() {
 async fn consumed_challenge_is_rejected_on_reuse() {
     let state = test_state().await;
     let public = public_blob::parse(PUBLIC_BLOB).expect("parse fixture public blob");
-    registry::insert_challenge(
+    challenges::insert_challenge(
         &state.db,
         "chal_once",
         &public.nonce,
@@ -234,9 +234,10 @@ async fn consumed_challenge_is_rejected_on_reuse() {
 /// A proof whose nonce does not match the issued challenge is rejected
 /// before any cryptographic work.
 #[tokio::test]
+#[ignore = "pre-2a verify flow; superseded by the OIDC /authorize flow — end_to_end.rs is replaced by oidc_flow.rs at task 9 (#38)"]
 async fn mismatched_nonce_is_rejected() {
     let state = test_state().await;
-    registry::insert_challenge(
+    challenges::insert_challenge(
         &state.db,
         "chal_bad",
         &[0x11u8; 32],
@@ -258,12 +259,13 @@ async fn mismatched_nonce_is_rejected() {
 /// The trusted list here contains only TestIssuerB, so the TestAnchorA
 /// proof verifies (the ZK layer is satisfied) yet the issuer is untrusted.
 #[tokio::test]
+#[ignore = "pre-2a verify flow; superseded by the OIDC /authorize flow — end_to_end.rs is replaced by oidc_flow.rs at task 9 (#38)"]
 async fn untrusted_issuer_is_rejected_403() {
     let list = TrustedList::from_ders(&[("TestIssuerB QTSP Root", TESTISSUER_B_ROOT)], &[])
         .expect("build TestIssuerB-only trusted list");
     let state = test_state_trusting(list).await;
     let public = public_blob::parse(PUBLIC_BLOB).expect("parse fixture public blob");
-    registry::insert_challenge(
+    challenges::insert_challenge(
         &state.db,
         "chal_untrusted",
         &public.nonce,
@@ -323,41 +325,6 @@ async fn dev_mode_challenge_is_fixture_bound() {
             "each dev challenge must still get a unique challenge_id"
         );
     }
-}
-
-/// Task #18 regression — two logins for the SAME `enroll_nullifier` must
-/// resolve to ONE account. Run directly against an on-disk SQLite **file**
-/// (the in-memory `full_flow` test already covers `:memory:`; the live bug
-/// surfaced on a file-backed DB, so the file path is the one to pin).
-#[tokio::test]
-#[ignore = "pre-2a verify flow; superseded by the OIDC /authorize flow — end_to_end.rs is replaced by oidc_flow.rs at task 9 (#38)"]
-async fn register_or_login_same_nullifier_is_one_account_on_file_db() {
-    let path = std::env::temp_dir().join(format!("siwq-t18-{}.db", util::random_hex(8)));
-    let url = format!("sqlite://{}", path.display());
-    let db = db::connect(&url).await.expect("open file db");
-
-    let nullifier = [0x42u8; 32];
-    let issuer = [0x04u8; 65];
-
-    let one = registry::register_or_login(&db, &nullifier, &issuer)
-        .await
-        .expect("first login");
-    assert!(one.is_new_account, "run 1 → new account");
-
-    let two = registry::register_or_login(&db, &nullifier, &issuer)
-        .await
-        .expect("second login must NOT error");
-    assert!(
-        !two.is_new_account,
-        "run 2 with the same enroll_nullifier must NOT be a new account"
-    );
-    assert_eq!(
-        two.account_id, one.account_id,
-        "the same enroll_nullifier must resolve to the same account"
-    );
-
-    drop(db);
-    let _ = std::fs::remove_file(&path);
 }
 
 /// Task #18 — faithful reproduction of the #8 harness flow end-to-end

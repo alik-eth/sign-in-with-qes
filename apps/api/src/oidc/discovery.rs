@@ -35,7 +35,7 @@ pub fn discovery_document(issuer: &str) -> Value {
 
 /// `GET /.well-known/openid-configuration` — OpenID Provider metadata.
 pub async fn openid_configuration(State(state): State<OidcState>) -> Json<Value> {
-    Json(discovery_document(&state.issuer))
+    Json(discovery_document(&state.app.config.oidc_issuer))
 }
 
 /// `GET /.well-known/jwks.json` — the ID-token signing JWK Set.

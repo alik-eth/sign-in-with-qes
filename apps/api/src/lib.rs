@@ -13,6 +13,8 @@
 //! outputs (`nonce`, `enroll_nullifier`, `issuer_pk`, ...).
 
 pub mod accounts;
+pub mod challenges;
+pub mod clients;
 pub mod config;
 pub mod db;
 pub mod error;

@@ -2,32 +2,41 @@
 //!
 //! Turns `apps/api` into a standards-compliant OIDC IdP: a relying party
 //! logs a user in via a QES proof and receives a pairwise pseudonym plus a
-//! QES assurance claim — never identity. This module roots the OIDC surface.
-//! Task 4 lands discovery, JWKS, and ES256 ID-token signing; `/authorize`,
-//! `/token`, and `/userinfo` arrive in later tasks.
+//! QES assurance claim — never identity. This module roots the OIDC surface
+//! — discovery, JWKS, ES256 ID-token signing, `/authorize`, and the
+//! authorization-code machinery; `/token` and `/userinfo` arrive in Task 7.
 
+pub mod authorize;
 pub mod codes;
 pub mod discovery;
 pub mod jwt;
 
 use std::sync::Arc;
 
-use axum::routing::get;
+use axum::extract::DefaultBodyLimit;
+use axum::routing::{get, post};
 use axum::Router;
+
+use crate::state::AppState;
+
+/// Maximum `/authorize/verify` request body — a p7s proof is ~1 MiB raw,
+/// ~1.4 MiB base64.
+const PROOF_BODY_LIMIT: usize = 8 * 1024 * 1024;
 
 /// Shared state for the OIDC endpoints.
 #[derive(Clone)]
 pub struct OidcState {
-    /// The loaded ES256 signing key and derived JWKS material.
+    /// Base application state — verifier, trusted list, db, config.
+    pub app: AppState,
+    /// The loaded ES256 ID-token signing key and derived JWKS material.
     pub keys: Arc<jwt::OidcKeys>,
-    /// The issuer URL — the `iss` claim and discovery-document base.
-    pub issuer: String,
 }
 
-/// Router for the OIDC discovery endpoints (`openid-configuration` + JWKS).
+/// Router for the OIDC endpoints: discovery, JWKS, `/authorize`, and the
+/// proof-submission handler.
 ///
 /// Kept standalone for now; the application router mounts it in Task 9
-/// alongside `/authorize`, `/token`, and `/userinfo`.
+/// alongside `/token` and `/userinfo`.
 pub fn router(state: OidcState) -> Router {
     Router::new()
         .route(
@@ -35,5 +44,10 @@ pub fn router(state: OidcState) -> Router {
             get(discovery::openid_configuration),
         )
         .route("/.well-known/jwks.json", get(discovery::jwks))
+        .route("/authorize", get(authorize::authorize))
+        .route(
+            "/authorize/verify",
+            post(authorize::verify).layer(DefaultBodyLimit::max(PROOF_BODY_LIMIT)),
+        )
         .with_state(state)
 }
