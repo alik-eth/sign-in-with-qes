@@ -62,10 +62,10 @@ pub async fn token(
 
     // The relying party must be known and admin-approved — a client that is
     // pending, rejected, or unknown cannot redeem a code (RFC 6749 §5.2).
-    let client = clients::get_client(db, &req.client_id).await?;
-    if !client.is_some_and(|c| c.is_approved()) {
-        return Ok(oauth_error(StatusCode::BAD_REQUEST, "invalid_client"));
-    }
+    let client = match clients::get_client(db, &req.client_id).await? {
+        Some(c) if c.is_approved() => c,
+        _ => return Ok(oauth_error(StatusCode::BAD_REQUEST, "invalid_client")),
+    };
 
     // Consume the code — single-use, unexpired, client-bound, PKCE-checked.
     // Every failure mode collapses to RFC 6749 `invalid_grant`.
@@ -75,11 +75,19 @@ pub async fn token(
             Err(_) => return Ok(oauth_error(StatusCode::BAD_REQUEST, "invalid_grant")),
         };
 
-    // Mint the ES256 ID token and the opaque access token.
+    // Mint the ES256 ID token and the opaque access token. The `acr`
+    // reflects the client's verification mode — privacy mode asserts
+    // personhood, regular mode asserts uniqueness.
+    let acr = if client.is_privacy() {
+        "eidas-qes-personhood"
+    } else {
+        "eidas-qes"
+    };
     let id_token = state.keys.mint_id_token(
         &req.client_id,
         &consumed.pairwise_sub,
         consumed.nonce.as_deref(),
+        acr,
     )?;
     let access_token = URL_SAFE_NO_PAD.encode(util::random_bytes(32));
     store_access_token(db, &access_token, &consumed.pairwise_sub).await?;

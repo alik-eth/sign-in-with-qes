@@ -30,7 +30,7 @@ use sqlx::SqlitePool;
 use super::OidcState;
 use crate::error::ApiError;
 use crate::oidc::{codes, consent};
-use crate::{accounts, challenges, clients, pairwise, public_blob, util};
+use crate::{accounts, challenges, clients, pairwise, public_blob, util, verifier};
 
 // ---------------------------------------------------------------------------
 // GET /authorize
@@ -240,52 +240,107 @@ pub async fn consent_decision(
     }
 }
 
-/// Record consent and mint the authorization code for an `allow` decision.
+/// Mint the authorization code for an `allow` decision — mode-aware.
+///
+/// Regular mode records the `consents` row (first-time-then-remembered)
+/// and subjects the code with the relying party's pairwise pseudonym.
+/// Privacy mode writes **no** `consents` row — consent is shown every
+/// login — and subjects the code with the per-login random subject the
+/// ticket carries.
 async fn grant_consent(
     db: &SqlitePool,
     ctx: &consent::AuthorizationContext,
 ) -> Result<String, String> {
-    consent::record_consent(db, &ctx.account_key, &ctx.client_id)
+    let client = clients::get_client(db, &ctx.client_id)
         .await
-        .map_err(|e| format!("recording consent failed: {e}"))?;
-    mint_code_for(
-        db,
-        &ctx.client_id,
-        &ctx.account_key,
-        ctx.nonce.as_deref(),
-        &ctx.code_challenge,
-    )
-    .await
+        .map_err(|e| format!("client lookup failed: {e}"))?
+        .ok_or_else(|| format!("client '{}' no longer exists", ctx.client_id))?;
+
+    if client.is_privacy() {
+        // `ctx.account_key` carries the per-login random subject bytes.
+        let sub = hex::encode(&ctx.account_key);
+        codes::mint_code(
+            db,
+            &ctx.client_id,
+            &sub,
+            ctx.nonce.as_deref(),
+            &ctx.code_challenge,
+        )
+        .await
+        .map_err(|e| format!("authorization-code minting failed: {e}"))
+    } else {
+        consent::record_consent(db, &ctx.account_key, &ctx.client_id)
+            .await
+            .map_err(|e| format!("recording consent failed: {e}"))?;
+        mint_code_for(
+            db,
+            &ctx.client_id,
+            &ctx.account_key,
+            ctx.nonce.as_deref(),
+            &ctx.code_challenge,
+        )
+        .await
+    }
 }
 
-/// The authentication core: verify the proof, resolve the account, and
-/// either mint an authorization code (consent already on file) or a consent
-/// ticket (first login to this relying party). Every failure is collapsed
-/// into a human-readable reason string — the caller turns that into an
-/// `access_denied` redirect.
+/// The authentication core — mode-aware. Decodes the submission, then
+/// dispatches on the client's verification mode: regular mode verifies
+/// against the v16 circuit, resolves a peppered account, and routes through
+/// first-time-then-remembered consent; privacy mode verifies against the
+/// privacy circuit, resolves **no** account, and mints a per-login random
+/// subject behind the consent screen. Every failure collapses into a
+/// human-readable reason string the caller turns into `access_denied`.
 async fn run_authentication(
     state: &OidcState,
     req: &VerifyRequest,
     client: &clients::RelyingParty,
 ) -> Result<AuthOutcome, String> {
-    let db = &state.app.db;
-
     let proof = util::b64_decode(&req.proof).map_err(|e| format!("proof is not base64: {e}"))?;
     let public_blob_bytes = util::b64_decode(&req.public_blob)
         .map_err(|e| format!("public_blob is not base64: {e}"))?;
-    let public = public_blob::parse(&public_blob_bytes)
-        .map_err(|e| format!("public_blob does not parse: {e}"))?;
 
-    // Single-use QES freshness challenge — the proof must bind it.
-    let challenge = challenges::consume_challenge(db, &req.challenge_id)
+    if client.is_privacy() {
+        run_privacy_authentication(state, req, client, proof, public_blob_bytes).await
+    } else {
+        run_regular_authentication(state, req, client, proof, public_blob_bytes).await
+    }
+}
+
+/// Consume the single-use QES freshness challenge and assert the proof
+/// binds it — the freshness / replay defense, shared by both modes.
+async fn consume_and_check_freshness(
+    db: &SqlitePool,
+    challenge_id: &str,
+    proof_nonce: &[u8],
+    proof_context_hash: &[u8],
+) -> Result<(), String> {
+    let challenge = challenges::consume_challenge(db, challenge_id)
         .await
         .map_err(|e| format!("challenge rejected: {e}"))?;
-    if challenge.nonce.as_slice() != public.nonce {
+    if challenge.nonce.as_slice() != proof_nonce {
         return Err("nonce in proof does not match the challenge".into());
     }
-    if challenge.context_hash.as_slice() != public.context_hash {
+    if challenge.context_hash.as_slice() != proof_context_hash {
         return Err("context_hash in proof does not match the challenge".into());
     }
+    Ok(())
+}
+
+/// Regular (v16) mode: parse the schema-16 blob, verify against the v16
+/// circuit, resolve the human to a peppered account + pairwise subject,
+/// and route through first-time-then-remembered consent. A schema-17
+/// (privacy) blob fails the parse here — the schema-mode match check.
+async fn run_regular_authentication(
+    state: &OidcState,
+    req: &VerifyRequest,
+    client: &clients::RelyingParty,
+    proof: Vec<u8>,
+    public_blob_bytes: Vec<u8>,
+) -> Result<AuthOutcome, String> {
+    let db = &state.app.db;
+    let public = public_blob::parse(&public_blob_bytes)
+        .map_err(|e| format!("public_blob does not parse: {e}"))?;
+    consume_and_check_freshness(db, &req.challenge_id, &public.nonce, &public.context_hash).await?;
 
     // Cryptographic verification — CPU-heavy, kept off the async runtime.
     let verifier = state.app.verifier.clone();
@@ -301,7 +356,7 @@ async fn run_authentication(
         .validate_issuer(&outputs.issuer_pk, util::now_unix())
         .map_err(|e| format!("issuer not trusted: {e}"))?;
 
-    // Resolve the human → account → this relying party's pairwise subject.
+    // Resolve the human → account → consent.
     let pepper = state
         .app
         .config
@@ -312,38 +367,91 @@ async fn run_authentication(
         .await
         .map_err(|e| format!("account resolution failed: {e}"))?;
 
-    // First login to this relying party routes through the consent screen;
-    // a returning user (an existing `consents` row) proceeds straight to a
-    // code. The proof has already been verified exactly once, above.
-    if !consent::has_consent(db, &account_key, &client.client_id)
+    // First login to this RP routes through the consent screen; a returning
+    // user (an existing `consents` row) proceeds straight to a code. The
+    // proof has already been verified exactly once, above.
+    if consent::has_consent(db, &account_key, &client.client_id)
         .await
         .map_err(|e| format!("consent lookup failed: {e}"))?
     {
-        let ticket = consent::mint_consent_ticket(
+        let code = mint_code_for(
             db,
-            &consent::AuthorizationContext {
-                account_key: account_key.to_vec(),
-                client_id: client.client_id.clone(),
-                redirect_uri: req.redirect_uri.clone(),
-                state: req.state.clone(),
-                nonce: req.nonce.clone(),
-                code_challenge: req.code_challenge.clone(),
-            },
+            &client.client_id,
+            &account_key,
+            req.nonce.as_deref(),
+            &req.code_challenge,
         )
-        .await
-        .map_err(|e| format!("consent-ticket minting failed: {e}"))?;
-        return Ok(AuthOutcome::ConsentRequired(ticket));
+        .await?;
+        return Ok(AuthOutcome::Code(code));
     }
-
-    let code = mint_code_for(
+    let ticket = consent::mint_consent_ticket(
         db,
-        &client.client_id,
-        &account_key,
-        req.nonce.as_deref(),
-        &req.code_challenge,
+        &consent::AuthorizationContext {
+            account_key: account_key.to_vec(),
+            client_id: client.client_id.clone(),
+            redirect_uri: req.redirect_uri.clone(),
+            state: req.state.clone(),
+            nonce: req.nonce.clone(),
+            code_challenge: req.code_challenge.clone(),
+        },
     )
-    .await?;
-    Ok(AuthOutcome::Code(code))
+    .await
+    .map_err(|e| format!("consent-ticket minting failed: {e}"))?;
+    Ok(AuthOutcome::ConsentRequired(ticket))
+}
+
+/// Privacy (schema 17) mode: parse the schema-17 blob, verify against the
+/// privacy circuit, and — with **no** account and **no** Sybil key — mint
+/// a fresh 256-bit random subject behind the consent screen. Privacy
+/// consent is shown on every login (no `consents` row is written), so this
+/// always returns `ConsentRequired`. A v16 (schema-16) blob fails the
+/// parse here — the schema-mode match check.
+async fn run_privacy_authentication(
+    state: &OidcState,
+    req: &VerifyRequest,
+    client: &clients::RelyingParty,
+    proof: Vec<u8>,
+    public_blob_bytes: Vec<u8>,
+) -> Result<AuthOutcome, String> {
+    let db = &state.app.db;
+    let public = public_blob::parse_privacy(&public_blob_bytes)
+        .map_err(|e| format!("privacy public_blob does not parse: {e}"))?;
+    consume_and_check_freshness(db, &req.challenge_id, &public.nonce, &public.context_hash).await?;
+
+    // Cryptographic verification against the privacy circuit — CPU-heavy.
+    let privacy_verifier = verifier::embedded_privacy_verifier()
+        .map_err(|e| format!("privacy verifier unavailable: {e:#}"))?;
+    let outputs =
+        tokio::task::spawn_blocking(move || privacy_verifier.verify(&public_blob_bytes, &proof))
+            .await
+            .map_err(|e| format!("verification task failed: {e}"))?
+            .map_err(|e| format!("privacy proof rejected: {e:#}"))?;
+
+    // Off-circuit anchor check: the issuer must be a trusted EU QTSP.
+    state
+        .app
+        .trusted_list
+        .validate_issuer(&outputs.issuer_pk, util::now_unix())
+        .map_err(|e| format!("issuer not trusted: {e}"))?;
+
+    // Privacy mode resolves no account and no Sybil key — a fresh 256-bit
+    // random subject per login, stashed in the consent ticket. Consent is
+    // shown every login, so this always routes through the consent screen.
+    let subject = util::random_bytes(32);
+    let ticket = consent::mint_consent_ticket(
+        db,
+        &consent::AuthorizationContext {
+            account_key: subject,
+            client_id: client.client_id.clone(),
+            redirect_uri: req.redirect_uri.clone(),
+            state: req.state.clone(),
+            nonce: req.nonce.clone(),
+            code_challenge: req.code_challenge.clone(),
+        },
+    )
+    .await
+    .map_err(|e| format!("consent-ticket minting failed: {e}"))?;
+    Ok(AuthOutcome::ConsentRequired(ticket))
 }
 
 /// Resolve the relying party's pairwise subject and mint a single-use
@@ -469,6 +577,9 @@ fn login_page(
         "code_challenge_method": "S256",
         "challenge_url": "/auth/challenge",
         "submit_url": "/authorize/verify",
+        // 3a: the verification mode drives which prover/circuit the
+        // `@siwq/web` app uses — `regular` (v16) or `privacy` (schema 17).
+        "mode": client.mode.as_str(),
     });
     // Neutralize `</script>` breakout: `<` becomes the JSON escape `<`.
     let context_json = context.to_string().replace('<', "\\u003c");

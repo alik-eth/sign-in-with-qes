@@ -23,9 +23,11 @@ const ID_TOKEN_TTL_SECS: i64 = 3600;
 
 /// The claim set of a Sign-in-with-QES ID token.
 ///
-/// `acr = "eidas-qes"` and `amr = ["qes", "zkp"]` advertise that the subject
-/// authenticated with a Qualified Electronic Signature, proven in zero
-/// knowledge — never a password, never a recoverable identity.
+/// `acr` is `eidas-qes` (regular mode — uniqueness / account) or
+/// `eidas-qes-personhood` (3a privacy mode — personhood only); `amr =
+/// ["qes", "zkp"]` advertises that the subject authenticated with a
+/// Qualified Electronic Signature, proven in zero knowledge — never a
+/// password, never a recoverable identity.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IdTokenClaims {
     /// Issuer — the OIDC `iss`.
@@ -41,7 +43,7 @@ pub struct IdTokenClaims {
     /// Echo of the relying party's `/authorize` `nonce`; omitted if absent.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub nonce: Option<String>,
-    /// Authentication context class — always `eidas-qes`.
+    /// Authentication context class — `eidas-qes` or `eidas-qes-personhood`.
     pub acr: String,
     /// Authentication methods — always `["qes", "zkp"]`.
     pub amr: Vec<String>,
@@ -122,12 +124,14 @@ impl OidcKeys {
     }
 
     /// Mint a signed ES256 ID token for `(client_id, pairwise_sub)`,
-    /// optionally echoing the relying party's `nonce`.
+    /// optionally echoing the relying party's `nonce`. `acr` is the
+    /// authentication context class — `eidas-qes` or `eidas-qes-personhood`.
     pub fn mint_id_token(
         &self,
         client_id: &str,
         pairwise_sub: &str,
         nonce: Option<&str>,
+        acr: &str,
     ) -> Result<String, ApiError> {
         let iat = util::now_unix();
         let claims = IdTokenClaims {
@@ -137,7 +141,7 @@ impl OidcKeys {
             iat,
             exp: iat + ID_TOKEN_TTL_SECS,
             nonce: nonce.map(str::to_string),
-            acr: "eidas-qes".to_string(),
+            acr: acr.to_string(),
             amr: vec!["qes".to_string(), "zkp".to_string()],
         };
         let mut header = Header::new(Algorithm::ES256);
@@ -191,7 +195,7 @@ DDwlnfm4jf74sZ3Vr/wTiUb3EIr4ozRJcLhNH/VgH9f9paXTVAZ9cta5
         let keys = test_keys();
         let before = util::now_unix();
         let token = keys
-            .mint_id_token("client-xyz", "pairwise-abc", Some("n-0S6_WzA2Mj"))
+            .mint_id_token("client-xyz", "pairwise-abc", Some("n-0S6_WzA2Mj"), "eidas-qes")
             .expect("mint an ID token");
 
         let parts: Vec<&str> = token.split('.').collect();
@@ -231,11 +235,25 @@ DDwlnfm4jf74sZ3Vr/wTiUb3EIr4ozRJcLhNH/VgH9f9paXTVAZ9cta5
     fn mint_id_token_omits_an_absent_nonce() {
         let keys = test_keys();
         let token = keys
-            .mint_id_token("client-xyz", "pairwise-abc", None)
+            .mint_id_token("client-xyz", "pairwise-abc", None, "eidas-qes")
             .expect("mint an ID token");
         let payload = token.split('.').nth(1).expect("a payload segment");
         let v: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).unwrap()).unwrap();
         assert!(v.get("nonce").is_none(), "an absent nonce must be omitted");
+    }
+
+    /// The `acr` is exactly what the caller passes — `eidas-qes-personhood`
+    /// for a 3a privacy-mode login.
+    #[test]
+    fn mint_id_token_carries_the_personhood_acr() {
+        let keys = test_keys();
+        let token = keys
+            .mint_id_token("client-xyz", "rand-sub", None, "eidas-qes-personhood")
+            .expect("mint an ID token");
+        let claims: IdTokenClaims =
+            serde_json::from_slice(&URL_SAFE_NO_PAD.decode(token.split('.').nth(1).unwrap()).unwrap())
+                .unwrap();
+        assert_eq!(claims.acr, "eidas-qes-personhood");
     }
 
     /// The JWKS is a one-key set carrying a well-formed P-256 signing JWK.

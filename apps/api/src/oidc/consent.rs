@@ -25,7 +25,10 @@ const CONSENT_TICKET_TTL_SECS: i64 = 5 * 60;
 /// `/authorize/consent` can mint the code without re-verifying the proof.
 #[derive(Debug, Clone)]
 pub struct AuthorizationContext {
-    /// The resolved account key (HMAC-peppered enrollment nullifier).
+    /// The 32 bytes that subject the eventual authorization code. In a
+    /// regular-mode flow this is the resolved account key (HMAC-peppered
+    /// enrollment nullifier); in a 3a privacy-mode flow it is the
+    /// per-login random subject (privacy mode has no account).
     pub account_key: Vec<u8>,
     /// The relying party's `client_id`.
     pub client_id: String,

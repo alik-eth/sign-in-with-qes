@@ -60,7 +60,9 @@ pub struct PublicInputs {
 
 /// Parse a serialized p7s public blob into [`PublicInputs`].
 ///
-/// Returns `400 Bad Request` for any malformed input.
+/// Returns `400 Bad Request` for any malformed input — including a
+/// privacy-mode (schema 17) blob, whose schema gate fails here. That
+/// rejection *is* the schema-mode match check for a regular client.
 pub fn parse(public_blob: &[u8]) -> Result<PublicInputs, ApiError> {
     let p = parse_public_blob(public_blob)
         .map_err(|e| ApiError::BadRequest(format!("malformed public blob: {e:#}")))?;
@@ -68,6 +70,37 @@ pub fn parse(public_blob: &[u8]) -> Result<PublicInputs, ApiError> {
         context_hash: p.context_hash,
         nonce: p.nonce,
         enroll_nullifier: p.enroll_nullifier,
+        issuer_pk: p.issuer_pk,
+    })
+}
+
+/// The public outputs of a **privacy-mode** (schema 17, 3a) p7s proof.
+///
+/// Privacy layout, 133 bytes: `4 schema | 32 context_hash | 32 nonce |
+/// 65 issuer_pk`. There is **no** `enroll_nullifier` — privacy mode proves
+/// personhood without a Sybil-linkable identity.
+#[derive(Debug, Clone)]
+pub struct PrivacyPublicInputs {
+    /// `SHA-256(context_bytes)` — server-issued application binding.
+    pub context_hash: [u8; CONTEXT_HASH_LEN],
+    /// Server-issued freshness nonce, bound into the signed payload.
+    pub nonce: [u8; NONCE_LEN],
+    /// Issuer/root public key, validated off-circuit against the QTSP
+    /// trusted list (SEC1-uncompressed P-256).
+    pub issuer_pk: [u8; ISSUER_PK_LEN],
+}
+
+/// Parse a serialized **privacy** (schema 17) p7s public blob.
+///
+/// Returns `400 Bad Request` for any malformed input — including a v16
+/// (schema 16) blob, whose schema gate fails here. That rejection *is* the
+/// schema-mode match check for a privacy client.
+pub fn parse_privacy(public_blob: &[u8]) -> Result<PrivacyPublicInputs, ApiError> {
+    let p = longfellow::p7s_zk::privacy::parse_public_blob_privacy(public_blob)
+        .map_err(|e| ApiError::BadRequest(format!("malformed privacy public blob: {e:#}")))?;
+    Ok(PrivacyPublicInputs {
+        context_hash: p.context_hash,
+        nonce: p.nonce,
         issuer_pk: p.issuer_pk,
     })
 }

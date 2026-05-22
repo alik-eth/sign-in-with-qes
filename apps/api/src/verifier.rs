@@ -5,12 +5,17 @@
 //! [`ProofVerifier::verify`] is then a cheap `&self` call reused across
 //! requests.
 
+use std::sync::OnceLock;
+
 use anyhow::Context;
 use longfellow::circuit::Circuit;
 use longfellow::fields::field2_128::Field2_128;
 use longfellow::fields::fieldp256::FieldP256;
 use longfellow::fields::CodecFieldElement;
 use longfellow::io::Cursor;
+use longfellow::p7s_zk::privacy::{
+    derive_privacy_params, verify_privacy_with_verifier, P7sPrivacyPublicOutputs,
+};
 use longfellow::p7s_zk::{
     default_ligero_params_for_circuit, P7sV12PublicOutputs, P7sZkVerifier, P7S_NREQ, P7S_RATE_INV,
 };
@@ -23,6 +28,12 @@ use longfellow::Codec;
 static P7S_CIRCUIT_ZST: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../crates/longfellow/circuits/p7s_circuit.bin.zst"
+));
+
+/// The committed, zstd-compressed **privacy** p7s circuit (schema 17, 3a).
+static P7S_CIRCUIT_PRIVACY_ZST: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../crates/longfellow/circuits/p7s_circuit_privacy.bin.zst"
 ));
 
 /// A ready-to-use Longfellow verifier for p7s proofs.
@@ -78,6 +89,67 @@ impl ProofVerifier {
             .verify(public_blob, proof)
             .context("p7s proof verification")
     }
+}
+
+/// A ready-to-use Longfellow verifier for **privacy-mode** (schema 17)
+/// p7s proofs.
+///
+/// Holds a `P7sZkVerifier` built from the privacy circuit — decoded once
+/// at construction — so each [`PrivacyVerifier::verify`] is a cheap
+/// `&self` call. Structurally identical to the v16 [`ProofVerifier`].
+pub struct PrivacyVerifier {
+    inner: P7sZkVerifier,
+}
+
+impl PrivacyVerifier {
+    /// Build the privacy verifier from the circuit asset embedded in the
+    /// binary — the dual circuits are decoded **once** here, then reused.
+    pub fn from_embedded_circuit() -> anyhow::Result<Self> {
+        let circuit = decompress_zstd(P7S_CIRCUIT_PRIVACY_ZST)
+            .context("decompress embedded privacy p7s circuit")?;
+        Self::from_circuit_bytes(&circuit)
+    }
+
+    /// Build the privacy verifier from already-decompressed `[hash || sig]`
+    /// privacy-circuit bytes. The dual circuits are decoded and their
+    /// Ligero parameters derived once; the constructed `P7sZkVerifier` is
+    /// kept so each request is a cheap `&self` verify — mirrors v16's
+    /// [`ProofVerifier::from_circuit_bytes`].
+    pub fn from_circuit_bytes(circuit_bytes: &[u8]) -> anyhow::Result<Self> {
+        let (hash_params, sig_params) = derive_privacy_params(circuit_bytes)
+            .context("derive privacy Ligero parameters")?;
+        let inner = P7sZkVerifier::new(circuit_bytes, hash_params, sig_params)
+            .context("construct privacy P7sZkVerifier")?;
+        Ok(Self { inner })
+    }
+
+    /// Verify a serialized privacy p7s proof against its 133-byte public
+    /// blob. Returns the privacy public outputs (`context_hash`, `nonce`,
+    /// `issuer_pk` — no `enroll_nullifier`). CPU-heavy — callers should run
+    /// this off the async runtime (`tokio::task::spawn_blocking`).
+    pub fn verify(
+        &self,
+        public_blob: &[u8],
+        proof: &[u8],
+    ) -> anyhow::Result<P7sPrivacyPublicOutputs> {
+        verify_privacy_with_verifier(&self.inner, public_blob, proof)
+            .context("privacy p7s proof verification")
+    }
+}
+
+/// The process-wide privacy verifier, built once on first use.
+///
+/// Unlike the v16 [`ProofVerifier`] (threaded through `AppState` so tests
+/// can share one), the privacy verifier needs no per-test injection —
+/// every caller wants the real embedded privacy circuit — so it is a
+/// lazily-built global.
+pub fn embedded_privacy_verifier() -> anyhow::Result<&'static PrivacyVerifier> {
+    static CACHE: OnceLock<PrivacyVerifier> = OnceLock::new();
+    if let Some(v) = CACHE.get() {
+        return Ok(v);
+    }
+    let verifier = PrivacyVerifier::from_embedded_circuit()?;
+    Ok(CACHE.get_or_init(|| verifier))
 }
 
 /// Decompress a zstd stream using the pure-Rust `ruzstd` decoder.
