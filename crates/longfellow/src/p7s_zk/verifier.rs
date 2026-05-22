@@ -12,7 +12,7 @@ use crate::{
         layout::{
             BLOB_SCHEMA_VERSION, HASH_PUB_TOTAL, SIG_PUB_TOTAL, build_hash_public_region,
             build_sig_public_region, fill_hash_mac_region, fill_sig_mac_region,
-            split_hash_statement, split_sig_statement,
+            issuer_pk_to_fields, split_hash_statement, split_sig_statement,
         },
         parser::parse_public_blob,
         proof::{P7sProofContext, P7sZkProof},
@@ -31,7 +31,7 @@ use crate::p7s_zk::prover::{P7sV12PublicOutputs, TRANSCRIPT_SEED};
 /// prover constant; duplicated here so the verifier can be built with
 /// `--no-default-features --features verifier`).
 #[cfg(not(feature = "prover"))]
-const TRANSCRIPT_SEED: &[u8] = b"p7s-7-hash";
+const TRANSCRIPT_SEED: &[u8] = b"p7s-15-hash";
 
 /// Verifier-side mirror of the prover's `P7sV12PublicOutputs` struct.
 /// Duplicated under verifier-only builds so the verifier can return the
@@ -42,7 +42,9 @@ pub struct P7sV12PublicOutputs {
     pub nullifier: [u8; 32],
     pub enroll_commit: [u8; 32],
     pub enroll_nullifier: [u8; 32],
-    pub trust_anchor_index: u32,
+    /// v14 (off-circuit anchor redesign) — issuer/root public key as a
+    /// 65-byte SEC1 uncompressed point (`0x04 || X || Y`).
+    pub issuer_pk: [u8; 65],
 }
 
 #[cfg(not(feature = "prover"))]
@@ -52,7 +54,7 @@ impl From<&ParsedPublic> for P7sV12PublicOutputs {
             nullifier: p.nullifier,
             enroll_commit: p.enroll_commit,
             enroll_nullifier: p.enroll_nullifier,
-            trust_anchor_index: p.trust_anchor_index,
+            issuer_pk: p.issuer_pk,
         }
     }
 }
@@ -173,8 +175,12 @@ impl P7sZkVerifier {
         let av = av_arr[0];
 
         // 6. Build public-input dense arrays + overwrite MAC region.
+        //    v14: the sig circuit's `root_pk_x` / `root_pk_y` public
+        //    wires come from the issuer pubkey in the public blob.
+        let (root_pk_x, root_pk_y) = issuer_pk_to_fields(&pub_.issuer_pk)
+            .ok_or_else(|| anyhow!("public blob issuer_pk is not a valid P-256 point"))?;
         let mut pub_hash = build_hash_public_region(&pub_);
-        let mut pub_sig = build_sig_public_region(&pub_);
+        let mut pub_sig = build_sig_public_region(root_pk_x, root_pk_y);
         {
             let mut hv = split_hash_statement(&mut pub_hash);
             fill_hash_mac_region(&mut hv, &proof.mac_values, &av);

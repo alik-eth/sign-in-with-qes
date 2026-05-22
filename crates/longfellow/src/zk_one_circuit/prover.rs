@@ -5,8 +5,8 @@ use crate::{
     sumcheck::{ProverResult, SumcheckProtocol, initialize_transcript},
     transcript::{Transcript, TranscriptMode},
     witness::Witness,
-    zk_one_circuit::proof::Proof,
 };
+pub(crate) use crate::zk_one_circuit::proof::Proof;
 use anyhow::anyhow;
 use rand::RngCore;
 

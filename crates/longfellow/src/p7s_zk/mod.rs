@@ -49,8 +49,6 @@ pub mod public_inputs;
 pub(crate) mod sha256_witness;
 #[cfg(feature = "prover")]
 pub mod stateless;
-#[cfg(feature = "prover")]
-pub(crate) mod trust_anchors;
 pub mod verifier;
 pub mod witness;
 #[cfg(feature = "prover")]

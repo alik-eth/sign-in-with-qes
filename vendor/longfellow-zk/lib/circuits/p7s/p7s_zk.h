@@ -47,17 +47,32 @@ typedef enum {
 //                       over GF(2^128), linked via a MAC gadget bound
 //                       to a non-zero sentinel.
 //   (29)  invariant 1 — signer-cert ECDSA signature verifies over
-//                       `cert_tbs` under the compile-time trust-anchor
-//                       root public key (TestAnchorA post-#43a;
-//                       selected out of `kTrustAnchors[]`). Sentinel
-//                       is gone; the MAC now binds
+//                       `cert_tbs` under the issuer public key. v14
+//                       (off-circuit trusted-list redesign) makes that
+//                       key a PUBLIC INPUT (`root_pk_x`, `root_pk_y`)
+//                       — and hence a public output — instead of a
+//                       compile-time `kTrustAnchors[]` entry; the
+//                       server checks it against the EU trusted list
+//                       off-circuit. The MAC binds
 //                       `e = SHA-256(cert_tbs)` across the two fields.
 //   (26) invariant 2a — CMS content signature verifies over the CAdES-
 //                       canonical signedAttrs (SET form, [0] IMPLICIT
 //                       0xA0 rewritten to 0x31) under the user's
-//                       `holder_pk` (= invariant-4-constrained pk). The
-//                       MAC additionally binds
+//                       `holder_pk` (the cert SPKI key, extracted from
+//                       cert_tbs). The MAC additionally binds
 //                       `e2 = SHA-256(signedAttrs_rewritten)`.
+//
+// v15 (declaration repurpose + invariant-4 removal) — TWO changes:
+//   * The `"declaration"` field is repurposed from the old pk-control
+//     legal phrase to a Terms-of-Service + Privacy-Policy acceptance
+//     statement (`kDeclarationLen` 510 -> 473).
+//   * Invariant 4 is DELETED. The holder's JSON-declared `pk` is no
+//     longer constrained or emitted: the witness blob drops
+//     `json_pk_offset` (u32) + `pk_hex[130]`, and the public blob
+//     drops `pk[65]` (294 -> 229 bytes). The hash circuit drops the
+//     `pk_bytes` public input (npub 1810 -> 1290). Invariant 2a's
+//     `holder_pk` is unaffected — it comes from the cert SPKI, not
+//     from the JSON pk.
 //
 // Witness blob v9 layout (extends v8 with signedAttrs + content sig):
 //   u32  version                                    = 9
@@ -91,13 +106,14 @@ typedef enum {
 //   u8   pk[65]                                     decoded SEC1 uncompressed
 //   u8   nonce[32]                                  decoded freshness nonce
 //
-// Note: the trust-anchor root public key (TestAnchorA post-#43a) is a
-// COMPILE-TIME CONSTANT baked into sub/p7s_signature.h's
-// `kTrustAnchors[]` — it is NOT part of the public blob.
-// The USER holder public key (invariant-2a signer) IS part of the
-// public blob: it's the same `pub.pk[65]` that invariant 4 constrains
-// on the hash side, re-parsed on the host as Fp256Base (X, Y) and
-// pushed as sig-circuit public inputs.
+// Note: v14 (off-circuit trusted-list redesign) — the issuer public
+// key the cert-sig ECDSA verifies under IS now part of the public blob
+// (`issuer_pk[65]`, SEC1 uncompressed), replacing the v11 4-byte
+// `trust_anchor_index`. It is a sig-circuit public input and a public
+// output of the proof; there is no compile-time `kTrustAnchors[]`.
+// The USER holder public key (invariant-2a signer) is also part of the
+// public blob: the same `pub.pk[65]` that invariant 4 constrains on the
+// hash side, re-parsed on the host as Fp256Base (X, Y).
 //
 // Extended proof-output format (v9):
 //   u32  schema_version                             = 9 (LE)

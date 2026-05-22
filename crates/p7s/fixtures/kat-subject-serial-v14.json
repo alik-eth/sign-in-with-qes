@@ -1,0 +1,48 @@
+{
+  "_comment": "v14 subject-serialNumber (stable_id) known-answer test. The serialNumber values are extracted by OpenSSL — an ASN.1 implementation independent of the cms/x509-cert/der Rust crates the p7s parser uses. tests/v14_subject_serial_kat.rs cross-checks the p7s parser against these. Regenerate with `cargo run --release --bin gen_subject_serial_kat`.",
+  "oracle": "OpenSSL 3.6.2 7 Apr 2026 (Library: OpenSSL 3.6.2 7 Apr 2026)",
+  "vectors": [
+    {
+      "fixture": "testanchor-a-binding-v12.qkb.p7s",
+      "signer_subject_serial_number": "TINUA-1234567890",
+      "signer_subject_serial_number_len": 16,
+      "issuer_subject_serial_number": "TQSA-00000000-01"
+    },
+    {
+      "fixture": "testissuer-b-binding-v14.qkb.p7s",
+      "signer_subject_serial_number": "TINUA-2000000002",
+      "signer_subject_serial_number_len": 16,
+      "issuer_subject_serial_number": "TQSB-00000000-01"
+    },
+    {
+      "fixture": "variable-sn/vsn-08-min.qkb.p7s",
+      "signer_subject_serial_number": "TINPL-99",
+      "signer_subject_serial_number_len": 8,
+      "issuer_subject_serial_number": "TQSA-00000000-01"
+    },
+    {
+      "fixture": "variable-sn/vsn-16-ua-regression.qkb.p7s",
+      "signer_subject_serial_number": "TINUA-1234567890",
+      "signer_subject_serial_number_len": 16,
+      "issuer_subject_serial_number": "TQSA-00000000-01"
+    },
+    {
+      "fixture": "variable-sn/vsn-22-interior.qkb.p7s",
+      "signer_subject_serial_number": "TINIT-RSSMRA85T10A562S",
+      "signer_subject_serial_number_len": 22,
+      "issuer_subject_serial_number": "TQSA-00000000-01"
+    },
+    {
+      "fixture": "variable-sn/vsn-36-max-minus-1.qkb.p7s",
+      "signer_subject_serial_number": "TINDE-000000000000000000000000000000",
+      "signer_subject_serial_number_len": 36,
+      "issuer_subject_serial_number": "TQSA-00000000-01"
+    },
+    {
+      "fixture": "variable-sn/vsn-37-max.qkb.p7s",
+      "signer_subject_serial_number": "TINDE-0000000000000000000000000000000",
+      "signer_subject_serial_number_len": 37,
+      "issuer_subject_serial_number": "TQSA-00000000-01"
+    }
+  ]
+}

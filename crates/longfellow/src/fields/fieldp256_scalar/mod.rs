@@ -12,7 +12,6 @@ use crate::{
     },
 };
 use crate::io::{self, Read, Write};
-use alloc::vec::Vec;
 use anyhow::{Context, anyhow};
 use core::{
     cmp::Ordering,

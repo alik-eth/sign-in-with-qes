@@ -1,0 +1,5 @@
+# SQLite enrollment-registry database (created at runtime).
+*.db
+*.db-shm
+*.db-wal
+*.db-journal

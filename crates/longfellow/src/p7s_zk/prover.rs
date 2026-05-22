@@ -15,7 +15,7 @@
 use crate::{
     Codec, ParameterizedCodec,
     circuit::Circuit,
-    fields::{CodecFieldElement, FieldElement, field2_128::Field2_128, fieldp256::FieldP256},
+    fields::{CodecFieldElement, field2_128::Field2_128, fieldp256::FieldP256},
     io::Cursor,
     ligero::{LigeroParameters, prover::LigeroProver},
     p7s_zk::{
@@ -23,16 +23,15 @@ use crate::{
         layout::{
             BLOB_SCHEMA_VERSION, HASH_PUB_TOTAL, SIG_PUB_TOTAL, SPKI_PREFIX_LEN,
             build_hash_public_region, build_sig_public_region, fill_hash_mac_region,
-            fill_sig_mac_region, split_hash_statement, split_sig_statement,
+            fill_sig_mac_region, issuer_pk_to_fields, split_hash_statement,
+            split_sig_statement,
         },
         mac::{
-            FIELD2_128_BYTES, TOTAL_MAC_VALUES, compute_all_macs, field_to_le_bytes, sample_ap,
+            TOTAL_MAC_VALUES, compute_all_macs, sample_ap,
         },
         parser::{parse_public_blob, parse_witness_blob},
         proof::{P7sProofContext, P7sZkProof},
         public_inputs::ParsedPublic,
-        trust_anchors::trust_anchor_pk,
-        witness::ParsedWitness,
         witness_fill::{
             HashSideShaWitnesses, SPKI_XY_LEN, append_hash_private_region,
             append_sig_private_region,
@@ -48,8 +47,9 @@ use rand::RngCore;
 
 /// Fiat-Shamir transcript seed for the dual-circuit p7s prover/verifier.
 ///
-/// Mirrors C++ `kHashTranscriptSeed = "p7s-7-hash"` — 10 ASCII bytes.
-pub(crate) const TRANSCRIPT_SEED: &[u8] = b"p7s-7-hash";
+/// Mirrors C++ `kHashTranscriptSeed = "p7s-15-hash"` — 11 ASCII bytes
+/// (v15 combined schema migration bumped the seed from `"p7s-7-hash"`).
+pub(crate) const TRANSCRIPT_SEED: &[u8] = b"p7s-15-hash";
 
 /// Zero-knowledge prover for the p7s circuit.
 pub struct P7sZkProver {
@@ -133,13 +133,14 @@ impl P7sZkProver {
         // 1. Parse blobs.
         let wit = parse_witness_blob(witness_blob).context("parse witness blob")?;
         let pub_ = parse_public_blob(public_blob).context("parse public blob")?;
-        if wit.trust_anchor_index != pub_.trust_anchor_index {
-            return Err(anyhow!(
-                "trust_anchor_index mismatch: witness={} public={}",
-                wit.trust_anchor_index,
-                pub_.trust_anchor_index
-            ));
-        }
+
+        // v14 (off-circuit anchor redesign): decode the issuer/root
+        // pubkey once from the public blob. It feeds both the
+        // sig-circuit public wires (`root_pk_x` / `root_pk_y`) and the
+        // cert-sig ECDSA advice. v13's `trust_anchor_index` cross-check
+        // is gone — there is no index any more.
+        let (root_pk_x, root_pk_y) = issuer_pk_to_fields(&pub_.issuer_pk)
+            .ok_or_else(|| anyhow!("public blob issuer_pk is not a valid P-256 point"))?;
 
         // Sanity-check decoded circuit shape.
         if self.hash_circuit.num_public_inputs() != HASH_PUB_TOTAL {
@@ -166,7 +167,7 @@ impl P7sZkProver {
         // 3-4. Build hash + sig dense arrays (public region only; MAC region
         //      placeholder-zero, will be overwritten after commit).
         let mut w_hash = build_hash_public_region(&pub_);
-        let mut w_sig = build_sig_public_region(&pub_);
+        let mut w_sig = build_sig_public_region(root_pk_x, root_pk_y);
 
         // Append hash-side private region — also returns the cert SHA + e/e2
         // digests we'll re-use on the sig side.
@@ -203,10 +204,9 @@ impl P7sZkProver {
         spki_x_be.copy_from_slice(&wit.cert_tbs[spki_x_abs..spki_x_abs + SPKI_XY_LEN]);
         spki_y_be.copy_from_slice(&wit.cert_tbs[spki_y_abs..spki_y_abs + SPKI_XY_LEN]);
 
-        // Compute ECDSA witness wires for the cert sig (root pubkey from
-        // trust-anchor table) and the content sig (holder pubkey from SPKI).
-        let (root_pk_x, root_pk_y) = trust_anchor_pk(wit.trust_anchor_index)
-            .ok_or_else(|| anyhow!("trust anchor index out of range"))?;
+        // Compute ECDSA witness wires for the cert sig (issuer pubkey
+        // from the public blob) and the content sig (holder pubkey from
+        // the cert SPKI).
         let cert_ecdsa_wires = compute_ecdsa_witness_wires(
             root_pk_x,
             root_pk_y,
@@ -392,8 +392,10 @@ pub struct P7sV12PublicOutputs {
     pub enroll_commit: [u8; 32],
     /// Enroll nullifier (32 bytes BE).
     pub enroll_nullifier: [u8; 32],
-    /// Index into the trust-anchor table (`< TRUST_ANCHOR_COUNT`).
-    pub trust_anchor_index: u32,
+    /// v14 (off-circuit anchor redesign) — issuer/root public key as a
+    /// 65-byte SEC1 uncompressed point (`0x04 || X || Y`). The server
+    /// checks it against its QTSP trusted list off-circuit.
+    pub issuer_pk: [u8; 65],
 }
 
 impl From<&ParsedPublic> for P7sV12PublicOutputs {
@@ -402,7 +404,7 @@ impl From<&ParsedPublic> for P7sV12PublicOutputs {
             nullifier: p.nullifier,
             enroll_commit: p.enroll_commit,
             enroll_nullifier: p.enroll_nullifier,
-            trust_anchor_index: p.trust_anchor_index,
+            issuer_pk: p.issuer_pk,
         }
     }
 }
@@ -410,12 +412,14 @@ impl From<&ParsedPublic> for P7sV12PublicOutputs {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fields::FieldElement;
     use crate::p7s_zk::layout::HASH_MAC_INPUT_WIRES;
+    use crate::p7s_zk::mac::{FIELD2_128_BYTES, field_to_le_bytes};
 
     #[test]
-    fn transcript_seed_is_p7s_7_hash() {
-        assert_eq!(TRANSCRIPT_SEED, b"p7s-7-hash");
-        assert_eq!(TRANSCRIPT_SEED.len(), 10);
+    fn transcript_seed_is_p7s_15_hash() {
+        assert_eq!(TRANSCRIPT_SEED, b"p7s-15-hash");
+        assert_eq!(TRANSCRIPT_SEED.len(), 11);
     }
 
     #[test]

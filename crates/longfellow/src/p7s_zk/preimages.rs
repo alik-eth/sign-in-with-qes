@@ -50,10 +50,6 @@ pub(crate) const CONTEXT_HASH_LEN: usize = 32;
 /// C++: `kSubjectSnAnchorLen = 9` (`p7s_circuit.h:144`).
 pub(crate) const SUBJECT_SN_ANCHOR_LEN: usize = 9;
 
-/// Legacy DIIA RNOKPP stable-ID length (16 bytes) — retained as the
-/// canonical UA regression length and used by the unit tests below.
-pub(crate) const STABLE_ID_LEN: usize = 16;
-
 /// v13 (Task #37) — minimum stable-ID value length.
 ///
 /// C++: `kStableIdMinLen = 8` (`p7s_circuit.h`).
@@ -161,6 +157,9 @@ pub(crate) fn extract_stable_id(
 #[cfg(test)]
 mod tests {
     use super::*;
+    // Legacy DIIA RNOKPP stable-ID length (16 B) — the canonical UA
+    // regression length; single source of truth lives in `layout`.
+    use crate::p7s_zk::layout::STABLE_ID_LEN;
     use sha2::{Digest, Sha256};
 
     fn sha256_be(input: &[u8]) -> [u8; 32] {

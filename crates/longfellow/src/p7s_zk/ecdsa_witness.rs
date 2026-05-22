@@ -46,9 +46,10 @@ fn scalar_from_be(be: &[u8; ECDSA_SCALAR_BYTES]) -> Result<FieldP256Scalar, anyh
 /// be `extend_from_slice`'d into the sig dense array.
 ///
 /// `pk_x`, `pk_y` — `FieldP256` (Montgomery domain) coordinates of the
-/// public key. For the cert ECDSA, these come from
-/// [`crate::p7s_zk::trust_anchors::trust_anchor_pk`]; for the content ECDSA,
-/// from extracting the SPKI X/Y window of cert_tbs.
+/// public key. For the cert ECDSA, these are the issuer pubkey decoded
+/// from the public blob's `issuer_pk` (v14 off-circuit anchor
+/// redesign); for the content ECDSA, from extracting the SPKI X/Y
+/// window of cert_tbs.
 ///
 /// `digest_be` — 32-byte BE SHA-256 digest. ECDSA `bits2int` rule reads BE
 /// → integer mod n; both `mdoc_zk::ec::fill_ecdsa_witness` and C++

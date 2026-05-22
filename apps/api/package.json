@@ -2,6 +2,12 @@
   "name": "@siwq/api",
   "version": "0.1.0",
   "private": true,
-  "description": "Sign in with QES — verification backend (scaffold)",
-  "type": "module"
+  "description": "Sign in with QES — verification backend (native Rust / Axum)",
+  "type": "module",
+  "scripts": {
+    "dev": "cargo run -p siwq-api",
+    "build": "cargo build -p siwq-api --release",
+    "start": "cargo run -p siwq-api --release",
+    "test": "cargo test -p siwq-api"
+  }
 }

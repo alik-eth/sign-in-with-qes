@@ -76,8 +76,8 @@ fn verify_cert_signature(witness: &P7sWitness) -> Result<(), P7sError> {
     let tbs = &bytes[off.cert_tbs_start..off.cert_tbs_start + off.cert_tbs_len];
     let sig_der = &bytes[off.cert_sig_start..off.cert_sig_start + off.cert_sig_len];
 
-    let vk = VerifyingKey::from_sec1_bytes(&witness.trust_anchor_pk)
-        .map_err(|e| P7sError::BadSignature(string_leak(format!("anchor pk: {e}"))))?;
+    let vk = VerifyingKey::from_sec1_bytes(&witness.issuer_pk)
+        .map_err(|e| P7sError::BadSignature(string_leak(format!("issuer pk: {e}"))))?;
     let sig = DerSignature::try_from(sig_der)
         .map_err(|e| P7sError::BadSignature(string_leak(format!("cert sig der: {e}"))))?;
 

@@ -19,11 +19,37 @@ This source matters when the **circuit changes** — e.g. registering new
 real EU QTSP trust anchors (compile-time `kTrustAnchors[]`), or v13
 polish (UTF8String serialNumber tags, ETSI id-type whitelist).
 
-## Deferred — `circuit-tool`
+## `circuit-tool` — circuit asset regeneration
 
-The Rust FFI driver that runs the C++ `p7s_dump_circuits` entry to
-regenerate the circuit asset is **not yet ported** into this monorepo.
-In `zk-eidas` it was `longfellow-sys`, which is entangled with the mdoc
-FFI + `zk-eidas-mdoc`/`zk-eidas` crates. Porting a trimmed p7s-only
-`circuit-tool` crate is a clearly-scoped follow-up — do it when the
-circuit first needs regenerating.
+`crates/circuit-tool` is the Rust FFI driver that runs the C++
+`p7s_dump_circuits` entry to regenerate the circuit asset
+(`crates/longfellow/circuits/p7s_circuit_v12.bin.zst`). It is a trimmed,
+p7s-only port — unlike `zk-eidas`'s `longfellow-sys`, it carries no mdoc
+FFI entanglement.
+
+How it works:
+
+- `build.rs` compiles a minimal, self-contained static library
+  (`cmake/CMakeLists.txt`) from just the ~14 `.cc` files reachable from
+  `p7s_dump_circuits` — it does **not** use the vendored project's own
+  CMake root, which hard-requires GTest + google-benchmark.
+- `src/dump.rs` FFI-binds `p7s_dump_circuits` and returns the hash
+  circuit (GF(2^128)) followed by the sig circuit (Fp256Base),
+  back-to-back — the order `P7sZkProver::new` decodes.
+- The tool zstd-compresses and writes the asset, and (unless
+  `--no-verify`) runs a reload + prove/verify smoke test first.
+
+Because it builds C++ (cmake + a C++17 toolchain + libcrypto), the crate
+is kept out of the workspace `default-members`. Build/run it explicitly:
+
+```bash
+# Regenerate to a scratch file and validate (reload + prove + verify).
+cargo run -p circuit-tool --release -- --out /tmp/p7s_circuit.bin.zst
+
+# Overwrite the committed asset in place.
+cargo run -p circuit-tool --release -- --in-place
+```
+
+Regenerate the asset whenever the C++ circuit changes — most notably
+after editing the compile-time `kTrustAnchors[]` table in
+`lib/circuits/p7s/sub/p7s_signature.h`.

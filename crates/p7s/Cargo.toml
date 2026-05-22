@@ -19,8 +19,20 @@ p256 = { version = "0.13", features = ["ecdsa", "pem", "pkcs8"] }
 sha2 = { version = "0.10", features = ["oid"] }
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }
-# Used by the `gen_synthetic_fixtures` binary and test fixtures.
+# Used by the deterministic fixture-generator binaries (`gen_v12_fixture`,
+# `gen_variable_sn_fixtures`, `gen_second_issuer_fixture`).
 hex = "0.4"
+
+# `p256` pulls `rand_core` → `getrandom 0.2` transitively. On
+# `wasm32-unknown-unknown` (the `@siwq/prover` browser bundle, via
+# `longfellow`'s `js_api::p7s_prove`) getrandom 0.2 needs its `js`
+# backend to compile at all; declaring it here with the `js` feature
+# unifies that on for the whole wasm build. p7s itself performs no
+# randomness — it only parses and serializes — so this is purely a
+# transitive-compile fix. wasm32-wasip1 and host targets are
+# unaffected (they use getrandom's native backends).
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+getrandom = { version = "0.2", features = ["js"] }
 
 [features]
 # Skip host-side DER anchor assertions (SPKI prefix + CMS messageDigest
@@ -31,10 +43,6 @@ test-bypass-host-anchors = []
 [dev-dependencies]
 hex-literal = "0.4"
 serde_json = "1"
-
-[[bin]]
-name = "gen_synthetic_fixtures"
-path = "src/bin/gen_synthetic_fixtures.rs"
 
 [[bin]]
 name = "gen_v12_fixture"

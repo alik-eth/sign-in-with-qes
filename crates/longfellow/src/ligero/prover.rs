@@ -8,7 +8,7 @@ use crate::{
     ligero::{
         LigeroChallenges, LigeroParameters,
         merkle::{MerkleTree, Root},
-        proof::{LigeroProof, inner_product_vector},
+        proof::inner_product_vector,
         tableau::{Tableau, TableauLayout},
         write_hash_of_a, write_proof,
     },
@@ -16,6 +16,7 @@ use crate::{
     transcript::Transcript,
     witness::{Witness, WitnessLayout},
 };
+pub(crate) use crate::ligero::proof::LigeroProof;
 
 /// Prover for the Ligero ZK proof system.
 #[derive(Debug, Clone)]

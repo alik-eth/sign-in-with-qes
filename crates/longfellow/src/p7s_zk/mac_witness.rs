@@ -109,6 +109,8 @@ pub(crate) fn push_mac_witness(
 }
 
 /// Number of `FieldP256` wires pushed per `push_mac_witness` call.
+/// Test-only: referenced solely by the wire-count assertions below.
+#[cfg(test)]
 pub(crate) const MAC_WITNESS_WIRES_PER_MESSAGE: usize =
     MAC_VALUES_PER_MESSAGE * 2 * PACK_PER_V128;
 

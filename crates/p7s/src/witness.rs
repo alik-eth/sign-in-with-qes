@@ -17,9 +17,14 @@ pub struct P7sWitness {
     /// Public context (verifier-chosen scope, binds the nullifier).
     pub context: Vec<u8>,
 
-    /// Trust anchor — the QTSP root public key that issued the signer cert.
-    /// Uncompressed P-256 point: `0x04 || X[32] || Y[32]`.
-    pub trust_anchor_pk: [u8; 65],
+    /// v14 (off-circuit anchor redesign) — the issuer/root public key
+    /// that signed the signer cert. Extracted by the host parser from
+    /// the issuer cert in the p7s `certificates` SET (the cert whose
+    /// subject DN equals the signer cert's issuer DN). SEC1
+    /// uncompressed P-256 point (`0x04 || X[32] || Y[32]`). Carried
+    /// into the public blob as a circuit public output; the verifier
+    /// checks it against its QTSP trusted list off-circuit.
+    pub issuer_pk: [u8; 65],
 
     /// v12 (Plan 1, 2026-04-27) — 32-byte holder secret. Path A
     /// derives it from a wallet EIP-712 signature; Path B from a
@@ -109,9 +114,6 @@ pub struct P7sOffsets {
     pub message_digest_len: usize,
 
     // --- JSON fields inside signed_content ---
-    /// Raw hex body of `"pk"` field, 130 hex chars (65 bytes uncompressed SEC1 secp256k1 point: 0x04 || X[32] || Y[32]).
-    pub json_pk_start: usize,
-    pub json_pk_len: usize,
     /// Raw hex body of `"nonce"` field, 64 hex chars (32 bytes).
     pub json_nonce_start: usize,
     pub json_nonce_len: usize,
@@ -139,21 +141,11 @@ pub struct P7sOffsets {
     pub json_holder_seed_commit_start: usize,
     pub json_holder_seed_commit_len: usize,
 
-    /// Index into the compile-time `kTrustAnchors[]` table (in the p7s
-    /// circuit submodule) identifying which QTSP's root public key
-    /// the cert-sig ECDSA verifies against. Task #36 activates real
-    /// selection; Phase 2b ships with a single TestAnchorA entry at index 0,
-    /// so the parser currently only returns 0 (for TestAnchorA-issued certs)
-    /// or fails with `P7sError::UnknownTrustAnchor`. When Task #37
-    /// adds fixtures for other QTSPs the parser's probe set extends.
-    pub trust_anchor_index: u32,
 }
 
 /// Public outputs the verifier sees after the ZK proof passes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct P7sPublicOutputs {
-    /// secp256k1 pubkey declared in the JSON, uncompressed (0x04 || X || Y).
-    pub pk: [u8; 65],
     /// SHA-256(stable_id ‖ context).
     pub nullifier: [u8; 32],
     /// SHA-256(stable_id).
@@ -162,23 +154,24 @@ pub struct P7sPublicOutputs {
     pub nonce: [u8; 32],
 }
 
-/// Parse a p7s and build the witness (offsets + context + trust
-/// anchor + holder_seed). v12 (Plan 1, 2026-04-27) requires the
-/// caller to supply the 32-byte `holder_seed` (Path A: derived from
-/// a wallet EIP-712 signature; Path B: from TEE-ECDH). The host
-/// cross-checks `SHA-256(0x03 || holder_seed) == holder_seed_commit`
-/// where `holder_seed_commit` is the 32-byte hex value embedded in
-/// the QTSP-signed binding JSON. This catches "wrong seed for this
-/// credential" at parse time with a clean
+/// Parse a p7s and build the witness (offsets + context + issuer pk +
+/// holder_seed). v14 (off-circuit anchor redesign) — the issuer/root
+/// public key is extracted from the issuer cert in the p7s
+/// `certificates` SET, not supplied by the caller. v12 (Plan 1,
+/// 2026-04-27) requires the caller to supply the 32-byte `holder_seed`
+/// (Path A: derived from a wallet EIP-712 signature; Path B: from
+/// TEE-ECDH). The host cross-checks `SHA-256(0x03 || holder_seed) ==
+/// holder_seed_commit` where `holder_seed_commit` is the 32-byte hex
+/// value embedded in the QTSP-signed binding JSON. This catches
+/// "wrong seed for this credential" at parse time with a clean
 /// `P7sError::HolderSeedMismatch` rather than letting the in-circuit
 /// invariant 13 surface as an opaque `P7S_PROVER_FAILURE`.
 pub fn build_witness(
     p7s_bytes: &[u8],
     context: &[u8],
-    trust_anchor_pk: [u8; 65],
     holder_seed: [u8; 32],
 ) -> Result<P7sWitness, P7sError> {
-    let offsets = parser::locate_offsets(p7s_bytes)?;
+    let (offsets, issuer_pk) = parser::locate_offsets(p7s_bytes)?;
 
     // v12 cross-check: enroll_commit_v12(holder_seed) must equal the
     // QTSP-signed holder_seed_commit hex inside the binding JSON.
@@ -195,7 +188,7 @@ pub fn build_witness(
         p7s_bytes: p7s_bytes.to_vec(),
         offsets,
         context: context.to_vec(),
-        trust_anchor_pk,
+        issuer_pk,
         holder_seed,
     })
 }

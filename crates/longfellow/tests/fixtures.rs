@@ -92,33 +92,6 @@ fn p7s_testanchor_a_v12_loads() {
 }
 
 #[test]
-fn p7s_testanchor_b_binding_loads() {
-    let bytes = load_fixture("p7s/testanchor-b-binding.qkb.p7s");
-    assert_der_long_form_sequence(&bytes, &fixture_path("p7s/testanchor-b-binding.qkb.p7s"));
-}
-
-#[test]
-fn p7s_testanchor_b_admin_binding_loads() {
-    let bytes = load_fixture("p7s/testanchor-b-admin-binding.qkb.p7s");
-    assert_der_long_form_sequence(
-        &bytes,
-        &fixture_path("p7s/testanchor-b-admin-binding.qkb.p7s"),
-    );
-}
-
-#[test]
-fn p7s_diia_binding_loads() {
-    let bytes = load_fixture("p7s/binding.qkb.p7s");
-    assert_der_long_form_sequence(&bytes, &fixture_path("p7s/binding.qkb.p7s"));
-}
-
-#[test]
-fn p7s_diia_admin_binding_loads() {
-    let bytes = load_fixture("p7s/admin-binding.qkb.p7s");
-    assert_der_long_form_sequence(&bytes, &fixture_path("p7s/admin-binding.qkb.p7s"));
-}
-
-#[test]
 fn p7s_reference_czo_loads() {
     let bytes = load_fixture("p7s/reference/czo-test-testsigner.p7s");
     assert_der_long_form_sequence(
@@ -131,18 +104,6 @@ fn p7s_reference_czo_loads() {
 fn p7s_reference_microsec_loads() {
     let bytes = load_fixture("p7s/reference/hu-microsec-mic-1.p7s");
     assert_der_long_form_sequence(&bytes, &fixture_path("p7s/reference/hu-microsec-mic-1.p7s"));
-}
-
-#[test]
-fn p7s_kat_subject_serial_json_parses() {
-    let path = fixture_path("p7s/kat-subject-serial.json");
-    let bytes = std::fs::read(&path)
-        .unwrap_or_else(|e| panic!("failed to read KAT JSON {path:?}: {e}"));
-    let v: serde_json::Value =
-        serde_json::from_slice(&bytes).expect("kat-subject-serial.json must be valid JSON");
-    // Sanity: KAT documents the X.520 serialNumber stable-ID anchor used
-    // for invariant 7. Just check the file isn't empty/null.
-    assert!(!v.is_null(), "kat-subject-serial.json must not be null");
 }
 
 #[test]
@@ -181,8 +142,8 @@ fn all_p7s_fixtures_meet_size_floor() {
         }
     }
     assert!(
-        found >= 7,
-        "expected ≥7 .p7s fixtures (5 main + 2 reference), found {found}"
+        found >= 3,
+        "expected ≥3 .p7s fixtures (1 v15 main + 2 reference), found {found}"
     );
 }
 
@@ -331,13 +292,12 @@ fn v12_witness_blob_parses_via_p7s_zk_parser() {
         .unwrap_or_else(|e| panic!("v12 witness blob must round-trip parse: {e}"));
 
     // Pinned via `gen_v12_fixture.rs`'s deterministic seeds: holder_seed
-    // = [0x42; 32], context = "0x", trust_anchor_index = 0 (TestAnchorA).
+    // = [0x42; 32], context = "0x".
     assert_eq!(
         parsed.holder_seed,
         [0x42u8; 32],
         "holder_seed mismatch — fixture regenerated with different seed?"
     );
-    assert_eq!(parsed.trust_anchor_index, 0, "trust_anchor_index must be 0 (TestAnchorA)");
     assert_eq!(parsed.context_len, 2, "context bytes are b\"0x\" → len 2");
     assert!(parsed.cert_tbs_len > 0, "cert_tbs must have content");
     assert!(parsed.signed_attrs_len > 0, "signed_attrs must have content");
@@ -350,14 +310,14 @@ fn v12_public_blob_parses_via_p7s_zk_parser() {
         std::fs::read(&path).unwrap_or_else(|e| panic!("read v12 public blob {path:?}: {e}"));
     assert_eq!(
         bytes.len(),
-        233,
-        "v12 public blob is exactly 233 bytes (4 schema + 32 ctx_hash + 65 pk + 32 nonce + 32 nullifier + 32 enroll_commit + 32 enroll_nullifier + 4 trust_anchor_index)"
+        229,
+        "v15 public blob is exactly 229 bytes (4 schema + 32 ctx_hash + 32 nonce + 32 nullifier + 32 enroll_commit + 32 enroll_nullifier + 65 issuer_pk)"
     );
 
     let parsed = parse_public_blob(&bytes)
-        .unwrap_or_else(|e| panic!("v12 public blob must round-trip parse: {e}"));
+        .unwrap_or_else(|e| panic!("v15 public blob must round-trip parse: {e}"));
 
-    assert_eq!(parsed.trust_anchor_index, 0, "trust_anchor_index must be 0");
+    assert_eq!(parsed.issuer_pk[0], 0x04, "issuer_pk SEC1 tag");
     // The public blob's nullifier / enroll_commit / enroll_nullifier are
     // SHA-256 outputs derived from holder_seed + stable_id + context;
     // they're non-zero by virtue of SHA-256's output distribution. Pin

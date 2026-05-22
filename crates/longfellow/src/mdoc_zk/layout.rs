@@ -706,7 +706,7 @@ pub(crate) struct AttributeWitnessesV6<'a> {
 }
 
 #[cfg_attr(test, derive(Debug, Educe))]
-#[cfg_attr(test, educe(PartialEq, Eq))]
+#[cfg_attr(test, educe(PartialEq))]
 pub(crate) struct AttributeWitnessV6<'a> {
     pub(crate) sha_256_input: &'a mut [Field2_128; 2 * 64 * 8],
     pub(crate) sha_256_witness: Sha256Witness<'a>,
@@ -730,6 +730,17 @@ impl<'a> AttributeWitnessV6<'a> {
     };
 }
 
+// `educe` derives `PartialEq` (ignoring the non-comparable witness-pointer
+// fields) but cannot derive the `Eq` marker. The resulting `PartialEq` is
+// still a genuine equivalence relation, so the marker is sound to supply by
+// hand — this lets the standard `#[derive(Eq)]` on the enclosing witness
+// types resolve.
+#[cfg(test)]
+impl Eq for AttributeWitnessV6<'_> {}
+
+#[cfg(test)]
+impl Eq for AttributeWitnessV7<'_> {}
+
 #[derive(Default)]
 #[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 pub(crate) struct AttributeWitnessesV7<'a> {
@@ -737,7 +748,7 @@ pub(crate) struct AttributeWitnessesV7<'a> {
 }
 
 #[cfg_attr(test, derive(Debug, Educe))]
-#[cfg_attr(test, educe(PartialEq, Eq))]
+#[cfg_attr(test, educe(PartialEq))]
 pub(crate) struct AttributeWitnessV7<'a> {
     pub(crate) inner: AttributeWitnessV6<'a>,
     pub(crate) kv_offset_1: &'a mut [Field2_128; CBOR_OFFSET_BITS],

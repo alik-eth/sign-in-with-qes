@@ -96,7 +96,7 @@ Important: the **fill order** within `p7s_zk.cc:2440-2582` is non-obvious. Mirro
 33. push_sha_padded_bytes::<kEnrollNullifierShaBlocks=1>(en_sw)
 34. push_sha_block_witnesses::<kEnrollNullifierShaBlocks=1>(en_sw)
 35. for i in 0..kTotalMacValues=8: push_back(ap[i])    // committed ap halves
-36. assert hash_filler.size() == c_hash.ninputs == kExpectedHashWitnessTotal_v12 = 273504
+36. assert hash_filler.size() == c_hash.ninputs == kExpectedHashWitnessTotal_v12 = 270862
 ```
 
 **Constants from C++ (pin these in Rust as `pub const` in `p7s_zk/layout.rs`):**
@@ -110,7 +110,7 @@ Important: the **fill order** within `p7s_zk.cc:2440-2582` is non-obvious. Mirro
 - `kEnrollNullifierShaBlocks` = 1
 - `kCertTbsLenBits` = 11
 - `kSignedAttrsLenBits` = 11
-- `kExpectedHashWitnessTotal_v12` = 273504 (already in C++ `p7s_zk.cc:514`; pin in Rust as runtime guard)
+- `kExpectedHashWitnessTotal_v12` = 270862 (already in C++ `p7s_zk.cc:584`; pin in Rust as runtime guard)
 
 **Critical signedAttrs canonical-form rewrite (p7s_zk.cc:2347-2354):**
 The witness blob's `signed_attrs[0]` is `0xA0` (CAdES `[0] IMPLICIT`). Before SHA-256-witnessing, copy the buffer and rewrite byte 0 to `0x31` (SET OF). The in-circuit FlatSHA consumes the canonical-form bytes; the host filler must too. The original `0xA0` is never SHA'd.

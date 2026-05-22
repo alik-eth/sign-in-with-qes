@@ -72,10 +72,6 @@ pub fn compute_outputs(witness: &P7sWitness) -> Result<P7sPublicOutputs, P7sErro
     // Extract stable ID (serialNumber attribute value)
     let stable_id = &bytes[off.subject_sn_start..off.subject_sn_start + off.subject_sn_len];
 
-    // Extract pk: JSON field is hex-encoded, decode to 65 bytes
-    let pk_hex = &bytes[off.json_pk_start..off.json_pk_start + off.json_pk_len];
-    let pk = decode_hex_fixed::<65>(pk_hex)?;
-
     // Extract nonce: 32 bytes
     let nonce_hex = &bytes[off.json_nonce_start..off.json_nonce_start + off.json_nonce_len];
     let nonce = decode_hex_fixed::<32>(nonce_hex)?;
@@ -100,7 +96,6 @@ pub fn compute_outputs(witness: &P7sWitness) -> Result<P7sPublicOutputs, P7sErro
     let binding_hash: [u8; 32] = Sha256::digest(stable_id).into();
 
     Ok(P7sPublicOutputs {
-        pk,
         nullifier,
         binding_hash,
         nonce,

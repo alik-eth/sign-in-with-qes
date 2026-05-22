@@ -3,25 +3,24 @@
 //! Mirrors C++ `prove(...)` at `vendor/longfellow-zk/lib/circuits/p7s/p7s_zk.cc:2440-2653`.
 //!
 //! The hash-side vector consists of:
-//!   1. Public-input region (1842 wires, filled via existing `fill_hash_*` helpers)
+//!   1. Public-input region (1290 wires, v15, filled via existing `fill_hash_*` helpers)
 //!   2. Private region — driven append-style in fill order matching the C++
 //!      `DenseFiller<Field2_128>::push_back` sequence.
 //!
 //! The sig-side vector consists of:
-//!   1. Public-input region (1154 wires, filled via existing `fill_sig_*` helpers)
+//!   1. Public-input region (1155 wires, filled via existing `fill_sig_*` helpers)
 //!   2. Private region — Holder-pk + e/e2 + 4 MacWitness fills + 2 ECDSA witness fills.
 
 use crate::{
-    fields::{FieldElement, field2_128::Field2_128, fieldp256::FieldP256},
+    fields::{field2_128::Field2_128, fieldp256::FieldP256},
     p7s_zk::{
         invariants::{
-            push_invariant4_witness, push_invariant5_witness, push_invariant6_witness,
+            push_invariant5_witness, push_invariant6_witness,
             push_invariant10_witness, push_invariant13_witness,
         },
         layout::{
             CERT_TBS_MAX_BLOCKS, HASH_PUB_TOTAL, MESSAGE_DIGEST_LEN, SIGNED_ATTRS_MAX_BLOCKS,
-            SIG_PUB_TOTAL, fill_hash_public_pre_mac, fill_sig_public_pre_mac,
-            split_hash_statement, split_sig_statement,
+            SIG_PUB_TOTAL,
         },
         mac::{MAC_MESSAGE_BYTES, MAC_VALUES_PER_MESSAGE, TOTAL_MAC_VALUES},
         mac_witness::push_mac_witness,
@@ -54,12 +53,11 @@ pub(crate) const SIGNED_CONTENT_MAX_BLOCKS: usize = 16;
 const CERT_TBS_LEN_BITS: usize = 11;
 const SIGNED_ATTRS_LEN_BITS: usize = 11;
 
-/// SPKI byte-window offset constants. The SPKI prefix is 26 bytes; the
-/// uncompressed-EC point starts at +26 (the `04` SEC1 tag), with X at +27
-/// and Y at +27+32 = +59 from the absolute SPKI offset.
+/// SPKI uncompressed-EC point coordinate length. The SPKI prefix is
+/// 26 bytes; the EC point starts at +26 (the `04` SEC1 tag), with X at
+/// +27 and Y at +27+32 = +59 from the absolute SPKI offset.
 ///
-/// C++: `kSpkiPrefixLen = 26`, `kSpkiXYLen = 32`.
-pub(crate) const SPKI_PREFIX_LEN: usize = 26;
+/// C++: `kSpkiXYLen = 32`.
 pub(crate) const SPKI_XY_LEN: usize = 32;
 
 /// Off-circuit SHA witnesses computed during hash-side fill, retained for
@@ -129,8 +127,8 @@ pub(crate) fn append_hash_private_region(
     let sc_sw = compute_sha_witness(sc_real, SIGNED_CONTENT_MAX_BLOCKS);
     push_sha_padded_bytes(out, &sc_sw);
 
-    // Step 8-12 — invariants 4/5/6/10/13.
-    push_invariant4_witness(out, wit.json_pk_offset, &wit.pk_hex);
+    // Step 8-12 — invariants 5/6/10/13. v15 (combined schema
+    // migration): invariant 4 (the holder-`pk` JSON anchor) is gone.
     push_invariant5_witness(out, wit.json_nonce_offset, &wit.nonce_hex);
     push_invariant6_witness(out, wit.json_context_offset);
     push_invariant10_witness(out, wit.json_declaration_offset);

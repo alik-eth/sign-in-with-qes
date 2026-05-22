@@ -27,22 +27,13 @@ const HOLDER_SEED: [u8; 32] = [0x42; 32];
 /// Stable_id pinned in the fixture's signer cert subject DN.
 const STABLE_ID: [u8; 16] = *b"TINUA-1234567890";
 
-/// TestAnchorA root pubkey (SEC1 uncompressed: 0x04 || X || Y).
-/// Derived from seed "zk-eidas-test-anchor-A-root-v1" the same way
-/// `gen_synthetic_fixtures.rs` does — guaranteed byte-identical with
-/// the vendor circuit's compile-time `kTrustAnchors[0]`. host_verify
-/// uses this to ECDSA-verify the cert chain.
-const TEST_ANCHOR_A_ROOT_PK: [u8; 65] = [
-    0x04, 0xe6, 0x2c, 0x46, 0xfd, 0x4a, 0xee, 0xef, 0x70, 0x0e, 0x93, 0x31, 0x14, 0xa1, 0xb8,
-    0x5a, 0xf9, 0x27, 0xa0, 0x07, 0x01, 0x9f, 0x15, 0x7e, 0x89, 0xf3, 0xec, 0x8a, 0x36, 0xd4,
-    0xdc, 0x08, 0xa3, 0xc3, 0x27, 0x05, 0x9b, 0x5c, 0xb8, 0xef, 0x63, 0x5d, 0xb4, 0xfc, 0x15,
-    0xe3, 0xda, 0x7e, 0xf1, 0x74, 0x33, 0x2e, 0xfd, 0x07, 0xb7, 0xef, 0x3a, 0x35, 0xc4, 0xb6,
-    0x94, 0x92, 0xa6, 0x4c, 0x28,
-];
+// Note: under the v14 off-circuit trusted-list redesign `host_verify`
+// extracts the issuer pubkey from the CMS `certificates` SET — there is
+// no externally-supplied root-pk constant.
 
 #[test]
 fn v12_fixture_parses_and_host_verifies() {
-    let witness = build_witness(FIXTURE, b"0x", TEST_ANCHOR_A_ROOT_PK, HOLDER_SEED)
+    let witness = build_witness(FIXTURE, b"0x", HOLDER_SEED)
         .expect("build_witness must accept v12 fixture + matching holder_seed");
     host_verify(&witness).expect("host_verify must accept v12 fixture");
     // build_witness already cross-checks enroll_commit against the
@@ -57,7 +48,7 @@ fn v12_fixture_parses_and_host_verifies() {
 #[test]
 fn v12_fixture_rejects_wrong_holder_seed() {
     let wrong = [0xFFu8; 32];
-    let result = build_witness(FIXTURE, b"0x", TEST_ANCHOR_A_ROOT_PK, wrong);
+    let result = build_witness(FIXTURE, b"0x", wrong);
     assert!(
         matches!(result, Err(p7s::P7sError::HolderSeedMismatch)),
         "wrong holder_seed must fail at build_witness with HolderSeedMismatch; got {result:?}",
@@ -66,12 +57,11 @@ fn v12_fixture_rejects_wrong_holder_seed() {
 
 #[test]
 fn v12_fixture_outputs_match_pinned_values() {
-    let witness = build_witness(FIXTURE, b"0x", TEST_ANCHOR_A_ROOT_PK, HOLDER_SEED).unwrap();
+    let witness = build_witness(FIXTURE, b"0x", HOLDER_SEED).unwrap();
 
-    // pk + nonce + binding_hash come from v11-shaped compute_outputs.
+    // nonce + binding_hash come from v11-shaped compute_outputs.
+    // v15 (combined schema migration): the holder `pk` field is gone.
     let v11 = compute_outputs(&witness).unwrap();
-    // pk[0] = 0x04 (SEC1 uncompressed).
-    assert_eq!(v11.pk[0], 0x04);
     // binding_hash = SHA-256(stable_id) — pinned.
     let expected_binding: [u8; 32] = Sha256::digest(STABLE_ID).into();
     assert_eq!(v11.binding_hash, expected_binding);
@@ -101,7 +91,7 @@ fn v12_fixture_outputs_match_pinned_values() {
 /// the fixture, decode to 32 bytes. Same logic the parser uses.
 fn decode_holder_seed_commit_from_fixture() -> [u8; 32] {
     // Parse the witness once to find the offsets.
-    let w = build_witness(FIXTURE, b"0x", TEST_ANCHOR_A_ROOT_PK, HOLDER_SEED).unwrap();
+    let w = build_witness(FIXTURE, b"0x", HOLDER_SEED).unwrap();
     let off = &w.offsets;
     let hex = &w.p7s_bytes[off.json_holder_seed_commit_start
         ..off.json_holder_seed_commit_start + off.json_holder_seed_commit_len];

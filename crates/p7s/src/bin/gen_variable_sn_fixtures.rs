@@ -7,8 +7,8 @@
 //! `docs/superpowers/specs/2026-05-21-variable-serialnumber-pan-eidas-design.md`.
 //!
 //! This is a parameterized sibling of `gen_v12_fixture.rs`: same
-//! deterministic TestAnchorA root/signer seeds (so every fixture chains
-//! under the registered `kTrustAnchors[0]`), same QKB binding JSON, same
+//! deterministic TestAnchorA root/signer seeds (every fixture chains
+//! under the synthetic TestAnchorA issuer), same QKB binding JSON, same
 //! CMS assembly — only the `serialNumber` varies. `x509-cert`'s
 //! `CertificateBuilder` re-encodes every DER length header, so changing
 //! the serialNumber length is just passing a different string.
@@ -199,7 +199,6 @@ fn gen_one(serial: &str) -> Vec<u8> {
     .expect("root cert builder")
     .build::<DerSignature>()
     .expect("root cert build");
-    let _ = &root_cert;
 
     // Signer (holder) cert — the parameterized serialNumber lives here.
     let holder_subject = build_subject_name("TestAnchorA Holder", serial);
@@ -220,18 +219,13 @@ fn gen_one(serial: &str) -> Vec<u8> {
     .build::<DerSignature>()
     .expect("signer cert build");
 
-    // QKB binding JSON (independent of the serialNumber).
+    // QKB binding JSON (independent of the serialNumber). v15 (combined
+    // schema migration): the holder `pk` JSON field is gone.
     let enroll_commit = p7s::enroll_commit_v12(&HOLDER_SEED);
-    let mut json_pk = [0u8; 65];
-    json_pk[0] = 0x04;
-    for (i, b) in json_pk[1..].iter_mut().enumerate() {
-        *b = (i as u8).wrapping_mul(7).wrapping_add(11);
-    }
     let json_nonce: [u8; 32] = [0xAA; 32];
     let binding_json = format!(
         concat!(
             r#"{{"#,
-            r#""pk":"0x{pk}","#,
             r#""nonce":"0x{nonce}","#,
             r#""context":"0x","#,
             r#""holder_seed_commit":"0x{hsc}","#,
@@ -239,7 +233,6 @@ fn gen_one(serial: &str) -> Vec<u8> {
             r#""timestamp":1700000000"#,
             r#"}}"#,
         ),
-        pk = hex::encode(json_pk),
         nonce = hex::encode(json_nonce),
         hsc = hex::encode(enroll_commit),
         decl = std::str::from_utf8(DECLARATION_PHRASE).expect("DECLARATION_PHRASE ASCII"),
@@ -273,9 +266,18 @@ fn gen_one(serial: &str) -> Vec<u8> {
     sd_builder
         .add_digest_algorithm(digest_alg)
         .expect("digest alg");
+    // v14 (off-circuit trusted-list redesign): the `certificates` SET
+    // carries BOTH the signer (leaf) cert and its issuer/root cert, so
+    // the host parser can extract `issuer_pk` from the issuer cert's
+    // SPKI. Selection is by identity (SignerInfo IssuerAndSerialNumber
+    // for the signer; subject==issuer DN for the issuer), so DER
+    // SET-OF ordering is irrelevant.
     sd_builder
         .add_certificate(CertificateChoices::Certificate(signer_cert))
         .expect("add signer cert");
+    sd_builder
+        .add_certificate(CertificateChoices::Certificate(root_cert))
+        .expect("add issuer (root) cert");
     sd_builder
         .add_signer_info::<SigningKey, DerSignature>(signer_info_builder)
         .expect("add signer info");
@@ -300,7 +302,7 @@ fn main() {
         fs::write(&path, &p7s).expect("write fixture");
 
         // Report how the *current* (v12) parser dispositions it.
-        let disposition = match p7s::build_witness(&p7s, b"0x", [0u8; 65], HOLDER_SEED) {
+        let disposition = match p7s::build_witness(&p7s, b"0x", HOLDER_SEED) {
             Ok(_) => "build_witness: ACCEPT".to_string(),
             Err(e) => format!("build_witness: reject ({e})"),
         };

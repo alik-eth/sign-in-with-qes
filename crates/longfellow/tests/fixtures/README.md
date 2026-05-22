@@ -13,19 +13,20 @@ tests. Used by:
 fixtures/
 ├── README.md                              ← this file
 └── p7s/
-    ├── testanchor-a-binding-v12.qkb.p7s   ← v12 anchor-A synthetic source
-    ├── testanchor-b-binding.qkb.p7s       ← v11 anchor-B synthetic
-    ├── testanchor-b-admin-binding.qkb.p7s ← v11 anchor-B admin variant
-    ├── binding.qkb.p7s                    ← v11 DIIA real signer
-    ├── admin-binding.qkb.p7s              ← v11 DIIA admin variant
-    ├── kat-subject-serial.json            ← X.520 serialNumber KAT JSON
-    ├── blobs/                             ← v12 witness/public blob bytes (#97)
-    │   ├── testanchor_a_v12_witness.bin   ← 5150 B; parses via p7s_zk
-    │   └── testanchor_a_v12_public.bin    ← 233 B; parses via p7s_zk
+    ├── testanchor-a-binding-v12.qkb.p7s   ← v14 anchor-A synthetic source (2-cert)
+    ├── blobs/                             ← v14 witness/public/proof blob bytes
+    │   ├── testanchor_a_v12_witness.bin   ← 5146 B; parses via p7s_zk
+    │   ├── testanchor_a_v12_public.bin    ← 294 B; parses via p7s_zk
+    │   └── testanchor_a_v12_proof.bin     ← sample v14 proof (non-golden)
     └── reference/
         ├── czo-test-testsigner.p7s        ← CZO QTSP reference signer
         └── hu-microsec-mic-1.p7s          ← Hungarian Microsec reference
 ```
+
+The v11 mirror fixtures (`testanchor-b-binding`, `testanchor-b-admin-binding`,
+`binding`, `admin-binding`, `kat-subject-serial.json`) were retired with
+the v11 surface — the off-circuit trusted-list redesign (v14) dropped the
+compile-time `kTrustAnchors[]` table the multi-anchor fixtures exercised.
 
 mdoc circuit-binary + proof fixtures are NOT duplicated under
 `fixtures/`; they're already at `crates/longfellow/test-vectors/mdoc_zk/`
@@ -59,38 +60,31 @@ is constructed in-memory from the V6/V7 circuit-binary fixtures above
 plus runtime-built witnesses. "v11/v12" in this workspace's vocabulary
 refer to the *p7s blob schema versions*, not mdoc — orthogonal axis.
 
-### v12 *blob-byte* fixtures (the format `parse_witness_blob` / `parse_public_blob` consume)
+### v14 *blob-byte* fixtures (the format `parse_witness_blob` / `parse_public_blob` consume)
 
-**Shipped under `p7s/blobs/`** as of #97 (one canonical TestAnchorA
-witness/public pair). The `.qkb.p7s` files in this directory are still
+**Shipped under `p7s/blobs/`** — one canonical TestAnchorA
+witness/public/proof triplet. The `.qkb.p7s` file in this directory is
 the upstream raw CAdES-BES CMS source; the blobs are what falls out of
-running `zk-eidas-p7s::build_witness(qkb_bytes, context, root_pk,
-holder_seed)` + `Witness::to_ffi_bytes()` /
-`PublicInputs::to_ffi_bytes()`.
+`p7s::build_witness(qkb_bytes, context, holder_seed)` +
+`p7s::to_v14_blobs()`.
 
-**Single-source coverage.** The workspace currently has only ONE v12-
-shape `.qkb.p7s` source (`testanchor-a-binding-v12.qkb.p7s`) whose
+**Single-source coverage.** The workspace currently has only ONE
+v14-shape `.qkb.p7s` source (`testanchor-a-binding-v12.qkb.p7s`) whose
 binding JSON contains a `holder_seed_commit` matching `holder_seed =
-[0x42; 32]`. The `context` field is also hardcoded ("0x") and
-`compute_outputs` rejects mismatching contexts. So the (witness, public)
-blob triplet under `blobs/` is uniquely determined by that source.
-Multi-fixture v12 coverage requires extending `gen_v12_fixture.rs` in
-`zk-eidas-p7s` to produce additional v12 sources with varying
-holder_seed / stable_id / timestamp — separate task, not scoped here.
+[0x42; 32]` and a hardcoded `context` ("0x"). So the (witness, public)
+blob pair under `blobs/` is uniquely determined by that source.
 
 #### Regenerating
 
-Run the existing example, output goes to `/tmp/p7s_v12_*.bin`:
-
 ```sh
-cargo run --release --example dump_v12_blobs -p zk-eidas-p7s-circuit
-cp /tmp/p7s_v12_witness.bin   crates/longfellow/tests/fixtures/p7s/blobs/testanchor_a_v12_witness.bin
-cp /tmp/p7s_v12_public.bin    crates/longfellow/tests/fixtures/p7s/blobs/testanchor_a_v12_public.bin
+cargo test -p longfellow --release --test p7s_v14_blob_kat -- \
+    --ignored --exact regenerate_golden_blobs
 ```
 
-The blob output is byte-deterministic: same `(.qkb.p7s, holder_seed,
-context)` always produces identical bytes. Running the regen twice
-yields no `git diff`.
+The witness/public blobs are byte-deterministic — same `(.qkb.p7s,
+holder_seed, context)` always produces identical bytes, so a no-op
+re-run yields no `git diff`. The proof blob is a non-golden sample
+(Ligero ZK blinding makes proof bytes non-deterministic).
 
 ### Pre-compiled p7s circuit bytes
 
@@ -101,43 +95,20 @@ the C++ build-time tool; that's out of scope for #74.
 
 ## Per-fixture provenance
 
-### `testanchor-a-binding-v12.qkb.p7s` (1718 B)
+### `testanchor-a-binding-v12.qkb.p7s` (2158 B)
 
-**v12 synthetic fixture under TestAnchorA root.** Produced by
-`cargo run --bin gen_v12_fixture` (see
-`crates/zk-eidas-p7s/src/bin/gen_v12_fixture.rs`). Deterministic —
-running the generator twice produces byte-identical output.
+**v14 synthetic fixture under the TestAnchorA root.** Produced by
+`cargo run -p p7s --bin gen_v12_fixture`. Deterministic — running the
+generator twice produces byte-identical output. The `certificates` SET
+carries both the signer (leaf) cert and its issuer/root cert; under the
+off-circuit trusted-list design the host parser selects the signer via
+the SignerInfo and reads `issuer_pk` off the issuer cert's SPKI.
 
 Pinned values:
 * `holder_seed = [0x42; 32]` — matches the demo-api test seed.
 * `stable_id = b"TINUA-1234567890"` — DIIA RNOKPP shape.
 * `context = b"0x"` — matches existing demo-api `b"0x"` tests.
-* Root key derived from seed `b"zk-eidas-test-anchor-A-root-v1"` —
-  byte-identical to the vendor circuit's compile-time
-  `kTrustAnchors[0]`.
-
-Used by `crates/zk-eidas-p7s/tests/fixture_test_anchor_a_v12.rs`
-upstream.
-
-### `testanchor-b-binding.qkb.p7s` (15,969 B) and `testanchor-b-admin-binding.qkb.p7s` (15,970 B)
-
-**TestAnchorB synthetic fixtures**, pre-v12 schema. Different signer
-chain (anchored under `kTrustAnchors[1]`), used to exercise the N=2
-trust-anchor mux added in vendor task #44.
-
-### `binding.qkb.p7s` (15,969 B) and `admin-binding.qkb.p7s` (15,970 B)
-
-**Real DIIA QTSP fixtures** captured from a production Diia binding
-flow. Use the production DIIA root certificate; pre-v12 schema.
-
-`admin-binding.qkb.p7s` is the same flow with an admin attribute
-asserted in the binding JSON.
-
-### `kat-subject-serial.json` (varies)
-
-KAT test vector documenting the 9-byte X.520 serialNumber DER anchor
-used by invariant 7 (the stable-ID extraction). Static reference data
-mirrored from `crates/zk-eidas-p7s/fixtures/kat-subject-serial.json`.
+* Root key derived from seed `b"zk-eidas-test-anchor-A-root-v1"`.
 
 ### `reference/czo-test-testsigner.p7s` (8152 B)
 

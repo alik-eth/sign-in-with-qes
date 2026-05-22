@@ -1,0 +1,40 @@
+[package]
+name = "circuit-tool"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Regenerates the p7s ZK circuit binary asset from the vendored C++ source"
+
+# circuit-tool is intentionally excluded from the workspace
+# `default-members` (see the root Cargo.toml): it builds C++ via cmake and
+# needs a C++17 toolchain + libcrypto, so a bare `cargo build` must not
+# pull it in. Build it explicitly: `cargo build -p circuit-tool`.
+
+[[bin]]
+name = "circuit-tool"
+path = "src/main.rs"
+
+[features]
+# `smoke-test` (default) enables the post-regeneration reload +
+# prove/verify smoke test, which pulls in the `longfellow` Rust
+# prover/verifier. Disable it (`--no-default-features`) to regenerate
+# the circuit asset WITHOUT depending on `longfellow` compiling —
+# essential when a circuit change and its matching Rust schema
+# migration land in separate steps and `longfellow` is transiently
+# broken. `--verify` then requires this feature.
+default = ["smoke-test"]
+smoke-test = ["dep:longfellow"]
+
+[dependencies]
+anyhow = "1"
+# C-backed zstd — circuit-tool runs only on a host with a C toolchain
+# (it already builds C++), so the C-backed encoder is fine here. The
+# runtime prover uses the pure-Rust `ruzstd` decoder instead.
+zstd = "0.13"
+# Pulled in only for the post-regeneration reload + prove/verify smoke
+# test (default features = prover + verifier + std).
+longfellow = { path = "../longfellow", optional = true }
+
+[build-dependencies]
+cmake = "0.1"

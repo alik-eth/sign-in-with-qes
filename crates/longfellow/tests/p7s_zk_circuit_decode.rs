@@ -11,7 +11,7 @@
 //!   * The committed bytes parse cleanly under both field types.
 //!   * The decoded circuits' `npub_in` matches the C++ static_assert
 //!     constants from `vendor/longfellow-zk/lib/circuits/p7s/p7s_zk.cc`
-//!     (kHashPubTotal = 1842, kSigPubTotal = 1154).
+//!     (v15: kHashPubTotal = 1290, kSigPubTotal = 1155).
 //!   * No trailing bytes after both circuits parse.
 //!
 //! Run with `cargo test -p longfellow --test p7s_zk_circuit_decode`.

@@ -4,10 +4,10 @@
 //! consumers. The bytes were captured by the C++ vendor's
 //! `p7s_dump_circuits` extern-C entry (Task #95 work-item 0); the
 //! committed file is `crates/longfellow/circuits/p7s_circuit_v12.bin.zst`
-//! (511 KB compressed, raw sha256 `00278352...624d`). As of v13
-//! (Task #37 — variable-length serialNumber) the asset is the v13
-//! circuit; the `_v12` filename/symbol names are retained to avoid
-//! churn across consumers.
+//! (405 KB compressed, raw sha256 `06fa9227...a119`). As of v15
+//! (combined schema migration — declaration-phrase swap + holder `pk`
+//! removal) the asset is the v15 circuit; the `_v12` filename/symbol
+//! names are retained to avoid churn across consumers.
 //!
 //! Phase 2 redirects (#78-#82) consume this asset instead of relying on
 //! `longfellow-sys`'s C++ static-data lookup. Phase 3 deletes the FFI

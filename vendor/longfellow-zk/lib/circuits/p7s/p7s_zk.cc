@@ -421,16 +421,17 @@ static constexpr char kRootY[] =
 constexpr size_t kRate = 4;
 constexpr size_t kNreq = 189;
 
-// Transcript seed — bumped from "p7s-31-hash" to "p7s-7-hash" so proofs
-// minted under v10 (no in-circuit nullifier) cannot be misinterpreted
-// as v11 proofs. A SINGLE Transcript instance is used for hash commit,
+// Transcript seed — bumped to "p7s-15-hash" for the v15 circuit fork
+// (declaration repurposed to a TOS/Privacy-Policy acceptance statement
+// + invariant-4/pk removal) so a v14 proof cannot be misinterpreted as
+// a v15 proof. A SINGLE Transcript instance is used for hash commit,
 // av sampling, and sig commit/prove; both circuits share the same seed
 // (mirrors mdoc, which uses one transcript with circuit-specific
 // processing keyed by the distinct circuit structures themselves). The
 // per-circuit seed below names the hash-side convention; the sig side
 // consumes the same Transcript instance directly (no second seed — if
 // that changes, bump both).
-constexpr char kHashTranscriptSeed[] = "p7s-7-hash";
+constexpr char kHashTranscriptSeed[] = "p7s-15-hash";
 constexpr size_t kHashTranscriptSeedLen = sizeof(kHashTranscriptSeed) - 1;
 
 constexpr size_t kShaBlockBytes = 64;
@@ -477,59 +478,91 @@ static_assert((size_t{1} << kSignedContentLogN) == kMaxSignedContent,
 // BACKWARD COMPATIBILITY: for a 16-byte UA serialNumber the v13
 // enroll_nullifier is byte-identical to v12 (the preimage reduces to
 // the exact v12 33-byte shape when L=16).
-constexpr uint32_t kBlobSchemaVersion = 13;
+//
+// v14 (off-circuit trusted-list redesign) — the circuit stops baking
+// `kTrustAnchors[]`. The issuer public key the cert-sig ECDSA verifies
+// under becomes a sig-circuit PUBLIC INPUT (`root_pk_x`, `root_pk_y`)
+// and therefore a public OUTPUT; the server does the trusted-list
+// membership check + X.509 path validation in plaintext. Hard fork
+// from v13. Schema changes:
+//   * Public blob: the trailing 4-byte `trust_anchor_index` u32 is
+//     REPLACED by `issuer_pk[65]` (SEC1 uncompressed 04‖X‖Y). Total
+//     length grows from 233 to 294 bytes.
+//   * Witness blob: the `trust_anchor_index` u32 is REMOVED (the
+//     prover reads the issuer key from the public blob).
+//   * Circuit: hash circuit drops the `trust_anchor_index` v32 input
+//     + its `vlt` bound check; sig circuit replaces the konst-mux over
+//     `kTrustAnchors[]` with the two public `root_pk_{x,y}` inputs.
+//
+// v15 (declaration repurpose + pk removal) — two product-owner-driven
+// changes, one circuit fork:
+//   * The `"declaration"` field is repurposed from the old pk-control
+//     legal phrase to a Terms-of-Service + Privacy-Policy acceptance
+//     statement; `kDeclarationLen` changes 510 → 473. Invariant 10's
+//     in-circuit comparison width shrinks accordingly. The declaration
+//     is a private witness window, not a blob field, so the blob byte
+//     layout is unaffected by this part.
+//   * Invariant 4 is DELETED — the holder's JSON-declared `pk` is no
+//     longer legally meaningful once the declaration drops pk-control
+//     language, so it is removed entirely. Schema changes:
+//       - Public blob: the `pk[65]` field is REMOVED. Total length
+//         shrinks from 294 to 229 bytes.
+//       - Witness blob: `json_pk_offset` (u32) + `pk_hex[130]` are
+//         REMOVED (~134 bytes).
+//       - Circuit: hash circuit drops the `pk_bytes` v8×65 public
+//         input, the `json_pk_offset`/`pk_hex`/`hi_lo_nibbles` private
+//         witnesses, and invariants 4a/4b. `kHashPubTotal` drops by
+//         520 wires (1810 → 1290).
+constexpr uint32_t kBlobSchemaVersion = 15;
 
 // ===========================================================================
-// Hash-circuit public-input layout (v12). v11 added `nullifier` (256b)
-// + `trust_anchor_index` (32b) between `nonce_bytes` and the MAC
-// region. v12 inserts `enroll_commit` (256b) + `enroll_nullifier`
-// (256b) between `nullifier` and `trust_anchor_index` — matching the
-// 233-byte public blob layout. MAC-region position shifts by 512b;
-// kHashMacIndex is still derived from kHashPubPreMac so every
-// downstream index is correct.
+// Hash-circuit public-input layout (v15 — invariant-4/pk removal).
+// v15 DELETES the `pk_bytes` v8x65 region that sat between
+// `context_hash` and `nonce_bytes`: the holder's JSON-declared `pk`
+// is no longer legally meaningful once the declaration is repurposed
+// to a TOS/Privacy-Policy acceptance statement, so invariant 4 and the
+// `pk` public output are removed entirely. Every region below pk
+// shifts DOWN by 520 wires; kHashMacIndex is still derived from
+// kHashPubPreMac so every downstream index stays correct.
 //
 //   [0]                              = const 1
 //   [1 .. 1 + 256)                   = context_hash v256
-//   [257 .. 257 + 520)               = pk_bytes (65 × v8)
-//   [777 .. 777 + 256)               = nonce_bytes (32 × v8)
-//   [1033 .. 1033 + 256)             = nullifier_bytes (32 × v8)    ← v11
-//   [1289 .. 1289 + 256)             = enroll_commit_bytes v256     ← v12
-//   [1545 .. 1545 + 256)             = enroll_nullifier_bytes v256  ← v12
-//   [1801 .. 1801 + 32)              = trust_anchor_index v32
-//   [1833 .. 1833 + kTotalMacValues) = mac values (EltW each).
-//   [1833 + kTotalMacValues]         = av (EltW)
-//   npub_in_hash = 1833 + kTotalMacValues + 1 = 1842
+//   [257 .. 257 + 256)               = nonce_bytes (32 x v8)
+//   [513 .. 513 + 256)               = nullifier_bytes (32 x v8)    v11
+//   [769 .. 769 + 256)               = enroll_commit_bytes v256     v12
+//   [1025 .. 1025 + 256)             = enroll_nullifier_bytes v256  v12
+//   [1281 .. 1281 + kTotalMacValues) = mac values (EltW each).
+//   [1281 + kTotalMacValues]         = av (EltW)
+//   npub_in_hash = 1281 + kTotalMacValues + 1 = 1290
 constexpr size_t kHashPubConst = 1;
 constexpr size_t kHashPubContextHash = 256;
-constexpr size_t kHashPubPk = kPkBytes * 8;                   // 520
+// v15: kHashPubPk (kPkBytes * 8 = 520) removed — invariant 4 deleted.
 constexpr size_t kHashPubNonce = kNonceBytes * 8;             // 256
 constexpr size_t kHashPubNullifier = kNullifierLen * 8;       // 256
 constexpr size_t kHashPubEnrollCommit = kEnrollCommitLen * 8;       // 256 (v12)
 constexpr size_t kHashPubEnrollNullifier = kEnrollNullifierLen * 8; // 256 (v12)
-constexpr size_t kHashPubTrustAnchorIdx = 32;                 // v32 placeholder
 constexpr size_t kHashPubPreMac =
-    kHashPubConst + kHashPubContextHash + kHashPubPk + kHashPubNonce +
-    kHashPubNullifier + kHashPubEnrollCommit + kHashPubEnrollNullifier +
-    kHashPubTrustAnchorIdx;
+    kHashPubConst + kHashPubContextHash + kHashPubNonce +
+    kHashPubNullifier + kHashPubEnrollCommit + kHashPubEnrollNullifier;
 // Each hash-side MAC public input is 1 native EltW (GF2_128 is 128b
 // wide, and a v128 IS an EltW here). kTotalMacValues mac values +
 // 1 av = (kTotalMacValues + 1) EltW.
 constexpr size_t kHashMacInputWires = kTotalMacValues + 1;
 constexpr size_t kHashPubTotal = kHashPubPreMac + kHashMacInputWires;
-static_assert(kHashPubPreMac == 1833,
+static_assert(kHashPubPreMac == 1281,
               "layout drift — update kHashPubPreMac comment & index");
-static_assert(kHashPubTotal == 1842,
+static_assert(kHashPubTotal == 1290,
               "layout drift — update npub_in_hash comment");
 
 // Expected total wire count for the hash circuit (public + private +
 // SHA witnesses + MAC region). Pinned-value runtime guard symmetric
 // to `c_hash.npub_in == kHashPubTotal`. The WIRECOUNT log lines in
 // `build_hash_circuit` enumerate the per-region breakdown:
-//   1842   public inputs (kHashPubTotal)
+//   1290   public inputs (kHashPubTotal)            ← v15 (was 1810)
 //    256   holder_seed[32]    × 8 bits
 //   3464   ctx region (numb + bw[1] + ctx_in[32])
 //   8192   signed_content[1024] × 8
-//   2090   inv4 (json_pk_offset + pk_hex[130] + nibbles[130])
+//   (v15: inv4 region — 2090 wires — DELETED)
 //   1034   inv5 (json_nonce_offset + nonce_hex[64] + nibbles[64])
 //     20   inv6 + inv10 (two log2(1024) offsets)
 //     10   inv13 offset
@@ -543,7 +576,15 @@ static_assert(kHashPubTotal == 1842,
 // New `vinput<W>()` calls in `build_hash_circuit` shift this total —
 // re-run the canary, read the new total from the eval_quad / build
 // log, update both the constant and the WIRECOUNT comment above.
-constexpr size_t kExpectedHashWitnessTotal_v12 = 273504;
+// v14: 273504 (v12/v13) minus the deleted trust_anchor_index v32 region.
+// v15: 273472 (v14) minus 2610 — invariant 4 deleted (520 public
+// pk_bytes wires + 2090 private inv4 witness wires) = 270862.
+// CONFIRMED (v15 circuit-tool smoke gate): the fatal `c_hash.ninputs`
+// guard below passed when circuit-tool dumped the v15 circuit, so
+// 270862 is the true hash-witness total. If a future `vinput<W>()`
+// change shifts it, that guard aborts the build and prints the new
+// value — update this constant and the WIRECOUNT comment from it.
+constexpr size_t kExpectedHashWitnessTotal_v12 = 270862;
 
 // Index (in the DENSE Wit array) where the hash MAC region begins.
 // update_mac_in_dense writes (kTotalMacValues + 1) native EltW at this
@@ -553,36 +594,37 @@ constexpr size_t kExpectedHashWitnessTotal_v12 = 273504;
 constexpr size_t kHashMacIndex = kHashPubPreMac;
 
 // ===========================================================================
-// Sig-circuit public-input layout (Task #44 — v10 bump). Holder pk is
-// NOT in the public blob (privacy: leaking cert SPKI would deanonymize
-// the holder). It enters as a PRIVATE EltW pair in the sig witness,
-// bound to the hash-side cert_tbs SPKI bytes via the MAC gadget.
+// Sig-circuit public-input layout (v14 — off-circuit trusted-list
+// redesign). Holder pk is NOT in the public blob (privacy: leaking
+// cert SPKI would deanonymize the holder). It enters as a PRIVATE
+// EltW pair in the sig witness, bound to the hash-side cert_tbs SPKI
+// bytes via the MAC gadget.
 //
-// Task #44 added a SINGLE public EltW input for `trust_anchor_index`
-// (the same u32 value the hash circuit reads, reinterpreted as a
-// field element). The sig circuit constrains it to `{0, 1}` for N=2
-// and uses it to multiplex over `kTrustAnchors[0..N]`. Soundness: the
-// verifier parses one public blob and pushes the SAME
-// `trust_anchor_index` into both circuits, so they agree by
-// construction — no MAC binding needed for this specific value.
+// v14 REPLACES the single `trust_anchor_index` EltW (Task #44) with a
+// PUBLIC `(root_pk_x, root_pk_y)` EltW pair — the issuer public key
+// the cert-sig ECDSA (invariant 1) verifies under. It is a public
+// INPUT here and therefore a public OUTPUT of the proof; the server
+// performs the trusted-list check off-circuit. No MAC binding is
+// needed — it is the verification key itself, and the verifier reads
+// it straight from the public blob.
 //
 //   [0]                              = const 1 (auto-allocated wire 0)
-//   [1]                              = trust_anchor_index (EltW)      ← new
-//   [2 .. 2 + 128)                   = mac values[0] as v128 (mac_e[0])
-//   [130 .. 130 + 128)               = mac values[1] (mac_e[1])
-//   [258 .. 258 + 128)               = mac values[2] (mac_e2[0])
-//   [386 .. 386 + 128)               = mac values[3] (mac_e2[1])
-//   [514 .. 514 + 128)               = mac values[4] (mac_spki_x[0])
-//   [642 .. 642 + 128)               = mac values[5] (mac_spki_x[1])
-//   [770 .. 770 + 128)               = mac values[6] (mac_spki_y[0])
-//   [898 .. 898 + 128)               = mac values[7] (mac_spki_y[1])
-//   [1026 .. 1026 + 128)             = av (v128)
-//   npub_in_sig = 1 + 1 + 9 × 128    = 1154
+//   [1]                              = root_pk_x (EltW)              ← v14
+//   [2]                              = root_pk_y (EltW)              ← v14
+//   [3 .. 3 + 128)                   = mac values[0] as v128 (mac_e[0])
+//   [131 .. 131 + 128)               = mac values[1] (mac_e[1])
+//   [259 .. 259 + 128)               = mac values[2] (mac_e2[0])
+//   [387 .. 387 + 128)               = mac values[3] (mac_e2[1])
+//   [515 .. 515 + 128)               = mac values[4] (mac_spki_x[0])
+//   [643 .. 643 + 128)               = mac values[5] (mac_spki_x[1])
+//   [771 .. 771 + 128)               = mac values[6] (mac_spki_y[0])
+//   [899 .. 899 + 128)               = mac values[7] (mac_spki_y[1])
+//   [1027 .. 1027 + 128)             = av (v128)
+//   npub_in_sig = 1 + 2 + 9 × 128    = 1155
 constexpr size_t kSigPubConst = 1;
-// Single Fp256Base EltW carrying the trust_anchor_index (small u32
-// value, range-constrained by the in-circuit `idx * (idx - 1) == 0`
-// assertion for N=2 — tighten if N grows).
-constexpr size_t kSigPubTrustAnchorIdx = 1;
+// Two Fp256Base EltWs carrying the issuer public key (X, Y) the
+// cert-sig ECDSA verifies under — a public input + public output.
+constexpr size_t kSigPubRootPk = 2;
 // Each sig-side MAC public input is a v128 = 128 bit wires (Fp256Base
 // isn't wide enough to hold a 128-bit GF(2^128) element as a single
 // field element, so it's bit-decomposed).
@@ -590,14 +632,14 @@ constexpr size_t kSigMacBitsPerWire = 128;
 constexpr size_t kSigMacInputWires =
     (kTotalMacValues + 1) * kSigMacBitsPerWire;  // 9 × 128 = 1152
 constexpr size_t kSigPubTotal =
-    kSigPubConst + kSigPubTrustAnchorIdx + kSigMacInputWires;
-static_assert(kSigPubTotal == 1154,
+    kSigPubConst + kSigPubRootPk + kSigMacInputWires;
+static_assert(kSigPubTotal == 1155,
               "layout drift — update npub_in_sig comment");
 
 // Index (in the DENSE W_sig array) where the sig MAC region begins.
 // update_mac_in_dense writes 128 wires per MAC value (one field
 // element per bit).
-constexpr size_t kSigMacIndex = kSigPubConst + kSigPubTrustAnchorIdx;  // 2
+constexpr size_t kSigMacIndex = kSigPubConst + kSigPubRootPk;  // 3
 
 // ===========================================================================
 // Hash circuit builder — keeps every pre-v7 constraint intact and adds
@@ -642,11 +684,9 @@ std::unique_ptr<Circuit<F>> build_hash_circuit() {
   // Invariant 9 target (context_hash, bit-decomposed, 256 bits).
   auto context_hash = lc.template vinput<256>();
 
-  // Invariant 4 target (decoded pk, 65 bytes → 65 v8 values).
-  std::vector<typename LC::v8> pk_bytes(kPkBytes);
-  for (size_t i = 0; i < kPkBytes; ++i) {
-    pk_bytes[i] = lc.template vinput<8>();
-  }
+  // v15: invariant 4 deleted — the `pk_bytes` v8x65 public input is
+  // gone. The holder's JSON-declared pk is no longer constrained or
+  // emitted; the declaration no longer attests anything about it.
 
   // Invariant 5 target (decoded nonce, 32 bytes → 32 v8 values).
   std::vector<typename LC::v8> nonce_bytes(kNonceBytes);
@@ -674,21 +714,10 @@ std::unique_ptr<Circuit<F>> build_hash_circuit() {
   auto enroll_commit_target = lc.template vinput<256>();      // invariant 14
   auto enroll_nullifier_target = lc.template vinput<256>();   // invariant 12
 
-  // v11 / Task 34; activated in Task 36; real bound check in Task #44.
-  // trust_anchor_index (v32). The public blob carries a u32 selecting
-  // which entry of the compile-time `kTrustAnchors[]` table the sig
-  // circuit's cert-sig ECDSA verifies under. Phase 2b now ships with
-  // kTrustAnchorCount = 2 (TestAnchorA + TestAnchorB), so the
-  // in-circuit `vlt(index, 2)` is a genuine 1-bit bound check: any
-  // prover claiming an index >= 2 fails here.
-  auto trust_anchor_index = lc.template vinput<kHashPubTrustAnchorIdx>();
-  // In-circuit bound check: trust_anchor_index < kTrustAnchorCount.
-  // The sig circuit independently range-constrains the same index
-  // value via `idx * (idx - 1) == 0` (see build_sig_circuit); verifier
-  // parses one public blob and pushes the same u32 into both circuits,
-  // so the two checks bracket the same value from both sides.
-  lc.assert1(lc.vlt(trust_anchor_index,
-                    static_cast<uint64_t>(kTrustAnchorCount)));
+  // v14 (off-circuit trusted-list redesign) — the `trust_anchor_index`
+  // v32 public input and its `vlt(index, kTrustAnchorCount)` bound
+  // check are GONE. The hash circuit no longer references the trust
+  // anchor at all; the issuer key is a sig-circuit public input only.
 
   // Task 25a MAC inputs (native GF(2^128) EltW for each value).
   // In GF(2^128) a v128 is natively an EltW, so each MAC public input
@@ -727,21 +756,12 @@ std::unique_ptr<Circuit<F>> build_hash_circuit() {
     context_bw[b].input(lc);
   }
 
-  // Invariant 4: full signed_content (SHA-256 padded preimage),
-  // json_pk_offset, pk_hex, nibble witnesses.
+  // full signed_content (SHA-256 padded preimage). v15: the
+  // invariant-4 private witnesses (json_pk_offset, pk_hex, nibble
+  // witnesses) that followed signed_content are DELETED.
   std::vector<typename LC::v8> signed_content(kMaxSignedContent);
   for (size_t i = 0; i < kMaxSignedContent; ++i) {
     signed_content[i] = lc.template vinput<8>();
-  }
-  auto json_pk_offset = lc.template vinput<kSignedContentLogN>();
-
-  std::vector<typename LC::v8> pk_hex(kPkHexLen);
-  for (size_t i = 0; i < kPkHexLen; ++i) {
-    pk_hex[i] = lc.template vinput<8>();
-  }
-  std::vector<typename LC::v8> hi_lo_nibbles(kPkHexLen);
-  for (size_t i = 0; i < kPkHexLen; ++i) {
-    hi_lo_nibbles[i] = lc.template vinput<8>();
   }
 
   // Invariant 5: json_nonce_offset, nonce_hex, nonce_nibbles.
@@ -954,17 +974,12 @@ std::unique_ptr<Circuit<F>> build_hash_circuit() {
   context_hasher.assert_message_hash(context_numb, context_in.data(),
                                      context_hash, context_bw.data());
 
-  // Invariant 4a.
-  std::vector<typename LC::v8> pk_window(kPkHexLen);
+  // v15: invariants 4a (pk_hex window == signed_content slice) and 4b
+  // (pk_hex decodes to pk_bytes) are DELETED — the holder's
+  // JSON-declared pk is no longer constrained or emitted. `zz`, the
+  // zero-fill v8 every routing.shift below relies on, was declared
+  // inside the old 4a block; it is retained here.
   const typename LC::v8 zz = lc.template vbit<8>(0);
-  routing.template shift<typename LC::v8, kSignedContentLogN>(
-      json_pk_offset, kPkHexLen, pk_window.data(), kMaxSignedContent,
-      signed_content.data(), zz, /*unroll=*/3);
-  breq.assert_eq(pk_window.data(), pk_hex.data(), kPkHexLen);
-
-  // Invariant 4b.
-  hex_decode.assert_decodes(pk_hex.data(), pk_bytes.data(),
-                            hi_lo_nibbles.data(), kPkBytes);
 
   // Invariant 5a.
   std::vector<typename LC::v8> nonce_window(kNonceHexLen);
@@ -1569,10 +1584,18 @@ std::unique_ptr<Circuit<Fp256Base>> build_sig_circuit() {
   const LC256 lc(&cbk, p256_base);
 
   // ---- Public inputs ----
-  // trust_anchor_index (single EltW) + mac values + av. mac values
-  // are bit-decomposed v128 each: 4 bound messages × 2 mac values
-  // each + 1 av = 9 × 128 = 1152 bit-wires, plus 1 EltW.
-  typename LC256::EltW trust_anchor_idx = lc.eltw_input();
+  // root_pk_x, root_pk_y (2 EltW — the issuer public key the cert-sig
+  // ECDSA verifies under) + mac values + av. mac values are
+  // bit-decomposed v128 each: 4 bound messages × 2 mac values each +
+  // 1 av = 9 × 128 = 1152 bit-wires, plus 2 EltW.
+  //
+  // v14 (off-circuit trusted-list redesign): root_pk_{x,y} are PUBLIC
+  // inputs (and therefore public outputs). The cert-sig ECDSA below
+  // verifies the signer cert under this key directly; the server does
+  // the trusted-list membership check off-circuit. No MAC binding is
+  // needed — it is the verification key, read straight from the blob.
+  typename LC256::EltW root_pk_x = lc.eltw_input();
+  typename LC256::EltW root_pk_y = lc.eltw_input();
   typename LC256::v128 mac_pub[kTotalMacValues + 1];
   for (size_t i = 0; i < kTotalMacValues + 1; ++i) {
     mac_pub[i] = lc.template vinput<128>();
@@ -1600,50 +1623,15 @@ std::unique_ptr<Circuit<Fp256Base>> build_sig_circuit() {
   sig_witness.input(lc);
 
   // ---- Constraints ----
-  // Trust-anchor root public key: one-hot multiplexer over
-  // `kTrustAnchors[]` indexed by the public `trust_anchor_idx`.
-  //
-  // Soundness sketch: `trust_anchor_idx` is a PUBLIC Fp256Base input
-  // that the verifier also sees in the hash circuit's public blob —
-  // both circuits receive the same u32, reinterpreted into their
-  // respective field representations. The hash circuit asserts
-  // `vlt(trust_anchor_index, kTrustAnchorCount)` (v32 bits) so the
-  // value is in `[0, N)`; this circuit independently constrains
-  // `idx * (idx - 1) == 0` which for N=2 also forces `idx ∈ {0, 1}`.
-  // The two constraints agree on the valid-index set by construction.
-  //
-  // For N=2, the one-hot mux `k0 + idx*(k1 - k0)` collapses to `k0`
-  // when idx == 0 and `k1` when idx == 1. The product-of-differences
-  // zero check below is the canonical `idx ∈ {0, 1}` constraint.
-  //
-  // `of_string` returns Elts already in Montgomery form (fp_generic.h
-  // 329-336), so `lc.konst(...)` binds the right internal
-  // representation directly.
-  static_assert(kTrustAnchorCount == 2,
-                "N=2 sig-side mux expects exactly 2 entries. To extend "
-                "to N>2, replace the 2-way `k0 + idx*(k1-k0)` expression "
-                "with a generic Σ_i Lagrange_i(idx) * k_i construction "
-                "and update the `idx * (idx - 1) == 0` bound check.");
-  typename LC256::EltW k0_x =
-      lc.konst(p256_base.of_string(kTrustAnchors[0].root_pk_x_decimal));
-  typename LC256::EltW k0_y =
-      lc.konst(p256_base.of_string(kTrustAnchors[0].root_pk_y_decimal));
-  typename LC256::EltW k1_x =
-      lc.konst(p256_base.of_string(kTrustAnchors[1].root_pk_x_decimal));
-  typename LC256::EltW k1_y =
-      lc.konst(p256_base.of_string(kTrustAnchors[1].root_pk_y_decimal));
-  typename LC256::EltW one_elt = lc.konst(p256_base.one());
-
-  // idx ∈ {0, 1}: (idx) * (idx - 1) == 0.
-  typename LC256::EltW idx_minus_one = lc.sub(trust_anchor_idx, one_elt);
-  typename LC256::EltW idx_product = lc.mul(trust_anchor_idx, idx_minus_one);
-  lc.assert_eq(idx_product, lc.konst(p256_base.zero()));
-
-  // root_pk = k0 + idx * (k1 - k0).
-  typename LC256::EltW root_pk_x =
-      lc.add(k0_x, lc.mul(trust_anchor_idx, lc.sub(k1_x, k0_x)));
-  typename LC256::EltW root_pk_y =
-      lc.add(k0_y, lc.mul(trust_anchor_idx, lc.sub(k1_y, k0_y)));
+  // v14 (off-circuit trusted-list redesign): the issuer public key is
+  // the public input pair `root_pk_x` / `root_pk_y` declared above —
+  // there is no compile-time `kTrustAnchors[]` table and no in-circuit
+  // multiplexer. The cert-sig ECDSA (invariant 1) below verifies the
+  // signer cert directly under that public key. Soundness of the trust
+  // decision now rests on the server checking the emitted key against
+  // the EU trusted list off-circuit; the circuit only proves "the
+  // signer cert was signed by THIS key" — exactly as before, minus the
+  // baked membership constraint.
 
   P7sSigCircuit sig_gadget(lc, p256, n256_order);
   // mac_pub layout (matches kMacMsgIdx*):
@@ -1718,12 +1706,8 @@ void push_target(DenseFiller<F>& filler, const uint8_t context_hash[32],
   }
 }
 
-void push_pk_public(DenseFiller<F>& filler, const uint8_t pk[kPkBytes],
-                    const F& Fs) {
-  for (size_t i = 0; i < kPkBytes; ++i) {
-    push_v8(filler, pk[i], Fs);
-  }
-}
+// v15: push_pk_public removed — the holder JSON pk is no longer a
+// hash-circuit public input/output (invariant 4 deleted).
 
 void push_nonce_public(DenseFiller<F>& filler,
                        const uint8_t nonce[kNonceBytes], const F& Fs) {
@@ -1804,16 +1788,7 @@ uint8_t nibble_of(uint8_t c) {
   return 0;
 }
 
-void push_invariant4_witness(DenseFiller<F>& filler, uint32_t json_pk_offset,
-                             const uint8_t pk_hex[kPkHexLen], const F& Fs) {
-  push_uint(filler, json_pk_offset, kSignedContentLogN, Fs);
-  for (size_t i = 0; i < kPkHexLen; ++i) {
-    push_v8(filler, pk_hex[i], Fs);
-  }
-  for (size_t i = 0; i < kPkHexLen; ++i) {
-    push_v8(filler, nibble_of(pk_hex[i]), Fs);
-  }
-}
+// v15: push_invariant4_witness removed (invariant 4 deleted).
 
 void push_invariant5_witness(DenseFiller<F>& filler,
                              uint32_t json_nonce_offset,
@@ -1934,8 +1909,7 @@ struct ParsedWitness {
   uint8_t context[kContextMaxBytes];
   uint32_t signed_content_len;
   uint8_t signed_content[kMaxSignedContent];
-  uint32_t json_pk_offset;
-  uint8_t pk_hex[kPkHexLen];
+  // v15: json_pk_offset + pk_hex removed — invariant 4 deleted.
   uint32_t json_nonce_offset;
   uint8_t nonce_hex[kNonceHexLen];
   uint32_t json_context_offset;
@@ -1976,17 +1950,11 @@ struct ParsedWitness {
   //   subject_dn_start_offset_in_tbs offset of outer Subject DN SEQUENCE
   //                                  within cert_tbs. 294 for current
   //                                  fixtures.
-  //   trust_anchor_index             selects which `kTrustAnchors[]`
-  //                                  entry the cert-sig ECDSA verifies
-  //                                  under. Activated by Task #36;
-  //                                  bound-checked against
-  //                                  kTrustAnchorCount both at parse
-  //                                  time and via an in-circuit
-  //                                  `vlt` assertion in
-  //                                  `build_hash_circuit`.
+  // v14 (off-circuit trusted-list redesign): the `trust_anchor_index`
+  // u32 is GONE from the witness blob. The prover reads the issuer
+  // public key from the PUBLIC blob (`ParsedPublic::issuer_pk`).
   uint32_t subject_sn_offset_in_tbs;
   uint32_t subject_dn_start_offset_in_tbs;
-  uint32_t trust_anchor_index;
   // v12 (Plan 1, 2026-04-27) — 32-byte holder secret. Path A derives
   // it from a deterministic-ECDSA wallet signature; Path B from
   // TEE-ECDH. Opaque to the parser; fed to invariants 7 + 14 as a
@@ -1997,19 +1965,23 @@ struct ParsedWitness {
 
 struct ParsedPublic {
   uint8_t context_hash[32];
-  uint8_t pk[kPkBytes];
+  // v15: pk[65] removed — invariant 4 deleted, holder pk not emitted.
   uint8_t nonce[kNonceBytes];
   // v11 (Task 34) — invariant 7 public output. v12 keeps the field
   // shape; the preimage is rewritten in the circuit (now
   // `0x01 || holder_seed || context_hash`).
   uint8_t nullifier[kNullifierLen];
   // v12 (Plan 1, 2026-04-27) — invariant 14 / invariant 12 public
-  // outputs. Layout: 233-byte public blob inserts these between
-  // `nullifier` and `trust_anchor_index` at offsets [165..197) and
-  // [197..229). Mirror of `crates/zk-eidas-p7s-circuit/src/verifier.rs`.
+  // outputs. Layout: the v14 public blob places these between
+  // `nullifier` and `issuer_pk` at offsets [165..197) and [197..229).
   uint8_t enroll_commit[kEnrollCommitLen];
   uint8_t enroll_nullifier[kEnrollNullifierLen];
-  uint32_t trust_anchor_index;
+  // v14 (off-circuit trusted-list redesign) — the issuer public key
+  // the cert-sig ECDSA verifies under, SEC1 uncompressed (04‖X‖Y).
+  // A public input of the sig circuit AND a public output of the
+  // proof: the server matches it against the EU trusted list. Replaces
+  // the v11 `uint32_t trust_anchor_index`.
+  uint8_t issuer_pk[kPkBytes];
 };
 
 // If `skip_host_anchors` is true, the host-side DER-prefix assertions
@@ -2041,12 +2013,7 @@ bool parse_witness_blob(const uint8_t* blob, size_t blob_len,
   std::memcpy(out.signed_content, p, kMaxSignedContent);
   p += kMaxSignedContent;
 
-  if (!read_u32(p, end, out.json_pk_offset)) return false;
-  if (out.json_pk_offset > kMaxSignedContent - kPkHexLen) return false;
-
-  if (end - p < static_cast<ptrdiff_t>(kPkHexLen)) return false;
-  std::memcpy(out.pk_hex, p, kPkHexLen);
-  p += kPkHexLen;
+  // v15: json_pk_offset + pk_hex removed from the witness blob.
 
   if (!read_u32(p, end, out.json_nonce_offset)) return false;
   if (out.json_nonce_offset > kMaxSignedContent - kNonceHexLen) return false;
@@ -2220,21 +2187,10 @@ bool parse_witness_blob(const uint8_t* blob, size_t blob_len,
     }
     if (out.subject_dn_start_offset_in_tbs >= out.cert_tbs_len) return false;
   }
-  if (!read_u32(p, end, out.trust_anchor_index)) return false;
-  // Task #36: bound check against the compile-time trust-anchor table
-  // size. Matches the in-circuit `vlt(trust_anchor_index,
-  // kTrustAnchorCount)` constraint one-to-one; catching out-of-range
-  // at parse time surfaces P7S_INVALID_INPUT instead of an opaque
-  // P7S_PROVER_FAILURE. With N=2 (Task #44) this rejects any index
-  // >= 2; stays correct as the table grows.
-  //
-  // Gated by `skip_host_anchors` so the bypass FFI entry can exercise
-  // the in-circuit `lc.assert1(lc.vlt(trust_anchor_index,
-  // kTrustAnchorCount))` as the sole enforcement layer.
-  // (Task #42 N3 bypass-gated trust_anchor test.)
-  if (!skip_host_anchors) {
-    if (out.trust_anchor_index >= kTrustAnchorCount) return false;
-  }
+  // v14 (off-circuit trusted-list redesign): no `trust_anchor_index`
+  // field in the witness blob. The issuer public key the prover needs
+  // (for the cert-sig ECDSA advice + the public root_pk wires) comes
+  // from the PUBLIC blob's `issuer_pk`.
 
   // Belt-and-suspenders: v13 (Task #37) — assert only the 7 truly
   // constant X.520 serialNumber DER anchor bytes at the witnessed
@@ -2288,9 +2244,7 @@ bool parse_public_blob(const uint8_t* blob, size_t blob_len,
   std::memcpy(out.context_hash, p, 32);
   p += 32;
 
-  if (end - p < static_cast<ptrdiff_t>(kPkBytes)) return false;
-  std::memcpy(out.pk, p, kPkBytes);
-  p += kPkBytes;
+  // v15: pk[65] removed from the public blob (invariant 4 deleted).
 
   if (end - p < static_cast<ptrdiff_t>(kNonceBytes)) return false;
   std::memcpy(out.nonce, p, kNonceBytes);
@@ -2302,8 +2256,8 @@ bool parse_public_blob(const uint8_t* blob, size_t blob_len,
   p += kNullifierLen;
 
   // v12 (Plan 1) — invariant 14 / 12 public outputs. Same big-endian
-  // 32-byte shape as `nullifier`. Inserted at [165..197) and [197..229)
-  // of the 233-byte v12 public blob, before `trust_anchor_index`.
+  // 32-byte shape as `nullifier`. Placed at [165..197) and [197..229)
+  // of the v14 public blob, before `issuer_pk`.
   if (end - p < static_cast<ptrdiff_t>(kEnrollCommitLen)) return false;
   std::memcpy(out.enroll_commit, p, kEnrollCommitLen);
   p += kEnrollCommitLen;
@@ -2311,11 +2265,15 @@ bool parse_public_blob(const uint8_t* blob, size_t blob_len,
   std::memcpy(out.enroll_nullifier, p, kEnrollNullifierLen);
   p += kEnrollNullifierLen;
 
-  // v11 (Task #36) — trust_anchor_index. Bound-checked against the
-  // compile-time table size to mirror the in-circuit
-  // `vlt(index, kTrustAnchorCount)` constraint.
-  if (!read_u32(p, end, out.trust_anchor_index)) return false;
-  if (out.trust_anchor_index >= kTrustAnchorCount) return false;
+  // v14 (off-circuit trusted-list redesign) — issuer public key, SEC1
+  // uncompressed (65 bytes, leading 0x04). Replaces the v11 4-byte
+  // `trust_anchor_index`. This is a public output: the server matches
+  // it against the EU trusted list off-circuit. The leading-tag check
+  // mirrors the host-side P-256 SPKI shape used elsewhere.
+  if (end - p < static_cast<ptrdiff_t>(kPkBytes)) return false;
+  std::memcpy(out.issuer_pk, p, kPkBytes);
+  p += kPkBytes;
+  if (out.issuer_pk[0] != 0x04) return false;
 
   if (p != end) return false;
   return true;
@@ -2332,7 +2290,7 @@ void fill_hash_public_inputs(DenseFiller<F>& filler, const ParsedPublic& pub,
                              const F& Fs) {
   filler.push_back(Fs.one());
   push_target(filler, pub.context_hash, Fs);
-  push_pk_public(filler, pub.pk, Fs);
+  // v15: push_pk_public removed — pk is no longer a hash public input.
   push_nonce_public(filler, pub.nonce, Fs);
   // v11 (Task 34) — invariant 7 public output. v12 keeps the field
   // shape; only the in-circuit preimage shape changed.
@@ -2348,11 +2306,8 @@ void fill_hash_public_inputs(DenseFiller<F>& filler, const ParsedPublic& pub,
   // convention as `nullifier`.
   push_target(filler, pub.enroll_commit, Fs);
   push_target(filler, pub.enroll_nullifier, Fs);
-  // v11 (Task 34, activated by Task 36) — trust-anchor index
-  // (v32 LSB-first). Bound-checked in-circuit against
-  // `kTrustAnchorCount` via `vlt`; `push_uint` streams the u32 LSB-
-  // first into the 32 wires declared as `vinput<kHashPubTrustAnchorIdx>`.
-  push_uint(filler, pub.trust_anchor_index, kHashPubTrustAnchorIdx, Fs);
+  // v14 (off-circuit trusted-list redesign): no trust-anchor index on
+  // the hash side — the MAC region follows enroll_nullifier directly.
 }
 
 void push_hash_mac_values(DenseFiller<F>& filler,
@@ -2454,14 +2409,9 @@ static P7sErrorCode p7s_prove_impl(
                           skip_host_anchors)) {
     return P7S_INVALID_INPUT;
   }
-  // Safety guard: even in bypass mode, an out-of-range trust_anchor_index
-  // must not reach the `kTrustAnchors[wit.trust_anchor_index]` array
-  // access below (line ~1923) — that would be undefined behaviour. Return
-  // P7S_PROVER_FAILURE (not P7S_INVALID_INPUT) to match the observable
-  // signal of the in-circuit `lc.assert1(lc.vlt(trust_anchor_index,
-  // kTrustAnchorCount))` for bypass-gated tests. In production,
-  // `parse_witness_blob` already rejects out-of-range before this.
-  if (wit.trust_anchor_index >= kTrustAnchorCount) return P7S_PROVER_FAILURE;
+  // v14 (off-circuit trusted-list redesign): there is no
+  // `trust_anchor_index` to bounds-check — the issuer key is read from
+  // the public blob below (`parse_public_blob` validates its SEC1 tag).
   ParsedPublic pub{};
   if (!parse_public_blob(public_blob, public_blob_len, pub)) {
     return P7S_INVALID_INPUT;
@@ -2544,21 +2494,21 @@ static P7sErrorCode p7s_prove_impl(
   Fp256Nat nr2 = nat_from_be<Fp256Nat>(wit.content_sig_r);
   Fp256Nat ns2 = nat_from_be<Fp256Nat>(wit.content_sig_s);
 
-  // Trust-anchor root — selected from the compile-time
-  // `kTrustAnchors[]` table by the witness-driven
-  // `wit.trust_anchor_index`. Parsed value is already bounds-checked
-  // in parse_witness_blob (`index < kTrustAnchorCount`), so the array
-  // indexing below is safe. Matches the sig circuit's in-circuit mux
-  // over `kTrustAnchors[0..kTrustAnchorCount)` (Task #44): the prover
-  // feeds this same root_pk into `ecdsa_cert_wit.compute_witness`
-  // here (witness-side) and the circuit selects it from its
-  // compile-time table indexed by the public `trust_anchor_index`
-  // (verifier side). If they disagree, the ECDSA verify fails.
-  const TrustAnchor& selected_anchor = kTrustAnchors[wit.trust_anchor_index];
+  // Issuer public key — v14 (off-circuit trusted-list redesign): taken
+  // directly from the public blob's `issuer_pk` (SEC1 uncompressed
+  // 04‖X‖Y; the leading 0x04 was checked in parse_public_blob). The
+  // prover feeds this into `ecdsa_cert_wit.compute_witness` (witness
+  // side) AND pushes it as the sig circuit's public `root_pk_{x,y}`
+  // inputs (below). The circuit verifies the signer cert under exactly
+  // this key; the server checks the key against the EU trusted list.
+  uint8_t issuer_x_be[kSpkiXYLen];
+  uint8_t issuer_y_be[kSpkiXYLen];
+  std::memcpy(issuer_x_be, &pub.issuer_pk[1], kSpkiXYLen);
+  std::memcpy(issuer_y_be, &pub.issuer_pk[1 + kSpkiXYLen], kSpkiXYLen);
   Fp256Base::Elt root_pkX =
-      p256_base.of_string(selected_anchor.root_pk_x_decimal);
+      p256_base.to_montgomery(nat_from_be<Fp256Nat>(issuer_x_be));
   Fp256Base::Elt root_pkY =
-      p256_base.of_string(selected_anchor.root_pk_y_decimal);
+      p256_base.to_montgomery(nat_from_be<Fp256Nat>(issuer_y_be));
 
   // Holder pk from the cert_tbs SPKI, NOT the JSON public blob.
   // The parser and parse_witness_blob already anchor-checked the
@@ -2625,7 +2575,7 @@ static P7sErrorCode p7s_prove_impl(
   push_sha_padded_bytes<kContextMaxBlocks>(hash_filler, ctx_sw, Fs);
   push_sha_block_witnesses<kContextMaxBlocks>(hash_filler, ctx_sw, Fs);
   push_sha_padded_bytes<kSignedContentMaxBlocks>(hash_filler, sc_sw, Fs);
-  push_invariant4_witness(hash_filler, wit.json_pk_offset, wit.pk_hex, Fs);
+  // v15: push_invariant4_witness removed (invariant 4 deleted).
   push_invariant5_witness(hash_filler, wit.json_nonce_offset, wit.nonce_hex, Fs);
   push_invariant6_witness(hash_filler, wit.json_context_offset, Fs);
   push_invariant10_witness(hash_filler, wit.json_declaration_offset, Fs);
@@ -2756,14 +2706,14 @@ static P7sErrorCode p7s_prove_impl(
   Dense<Fp256Base> W_sig(1, c_sig.ninputs);
   DenseFiller<Fp256Base> sig_filler(W_sig);
 
-  // Public section: const 1 + trust_anchor_index (Task #44) + MAC
-  // region placeholders. Holder pk is NOT a public input (privacy:
-  // cert SPKI would deanonymize the holder). The trust_anchor_index
-  // is the same u32 value the hash circuit reads from the public
-  // blob, reinterpreted as an Fp256Base field element.
+  // Public section: const 1 + root_pk_x + root_pk_y (v14) + MAC region
+  // placeholders. Holder pk is NOT a public input (privacy: cert SPKI
+  // would deanonymize the holder). root_pk_{X,Y} are the issuer public
+  // key from the public blob — pushed in the same Montgomery-form
+  // representation the cert-sig ECDSA gadget consumes.
   sig_filler.push_back(p256_base.one());
-  sig_filler.push_back(
-      p256_base.of_scalar(static_cast<uint64_t>(pub.trust_anchor_index)));
+  sig_filler.push_back(root_pkX);
+  sig_filler.push_back(root_pkY);
   push_sig_mac_placeholders(sig_filler);
 
   // Private section — order MUST match build_sig_circuit's declaration:
@@ -2970,11 +2920,20 @@ P7sErrorCode p7s_verify(const uint8_t* public_blob, size_t public_blob_len,
   Dense<Fp256Base> pub_sig(1, c_sig.npub_in);
   DenseFiller<Fp256Base> sig_filler(pub_sig);
   sig_filler.push_back(p256_base.one());
-  // Task #44: trust_anchor_index public input (single EltW). The sig
-  // circuit's `idx * (idx - 1) == 0` constraint + 2-way mux select
-  // the root_pk used for cert-sig ECDSA verification.
-  sig_filler.push_back(
-      p256_base.of_scalar(static_cast<uint64_t>(pub.trust_anchor_index)));
+  // v14 (off-circuit trusted-list redesign): root_pk_{x,y} public
+  // inputs — the issuer public key from the public blob (SEC1
+  // uncompressed; leading 0x04 validated in parse_public_blob). The
+  // cert-sig ECDSA verifies the signer cert under this key.
+  {
+    uint8_t issuer_x_be[kSpkiXYLen];
+    uint8_t issuer_y_be[kSpkiXYLen];
+    std::memcpy(issuer_x_be, &pub.issuer_pk[1], kSpkiXYLen);
+    std::memcpy(issuer_y_be, &pub.issuer_pk[1 + kSpkiXYLen], kSpkiXYLen);
+    sig_filler.push_back(
+        p256_base.to_montgomery(nat_from_be<Fp256Nat>(issuer_x_be)));
+    sig_filler.push_back(
+        p256_base.to_montgomery(nat_from_be<Fp256Nat>(issuer_y_be)));
+  }
   // holder_pk_{x,y} are PRIVATE on the sig side (see build_sig_circuit
   // layout). The remaining public-input wires are the MAC region —
   // filled below.

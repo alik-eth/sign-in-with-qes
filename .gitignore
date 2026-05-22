@@ -13,3 +13,9 @@
 # Editor / OS
 .DS_Store
 *.swp
+
+# Playwright MCP browser-test artifacts
+.playwright-mcp/
+
+# Local SQLite databases
+*.db

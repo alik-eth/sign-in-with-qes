@@ -76,8 +76,9 @@ fn p7s_v12_round_trip() {
         .prove(WITNESS_BLOB, PUBLIC_BLOB)
         .expect("prover succeeded");
     assert!(!proof_bytes.is_empty(), "proof bytes non-empty");
-    // Schema version u32 LE prefix is the first 4 bytes (v13, Task #37).
-    assert_eq!(proof_bytes[0], 13, "schema version u32 byte 0 = 13");
+    // Schema version u32 LE prefix is the first 4 bytes (v15, combined
+    // schema migration).
+    assert_eq!(proof_bytes[0], 15, "schema version u32 byte 0 = 15");
     assert_eq!(proof_bytes[1], 0, "schema version u32 byte 1 = 0");
 
     // 2. Verify.
@@ -97,8 +98,8 @@ fn p7s_v12_round_trip() {
         "enroll_nullifier match"
     );
     assert_eq!(
-        extracted.trust_anchor_index, parsed.trust_anchor_index,
-        "trust_anchor_index match"
+        extracted.issuer_pk, parsed.issuer_pk,
+        "issuer_pk match"
     );
 }
 
@@ -125,7 +126,7 @@ fn p7s_v12_round_trip_fixture_files_exist() {
     assert!(!PUBLIC_BLOB.is_empty(), "public fixture present");
     assert!(!P7S_CIRCUIT_V12_ZST.is_empty(), "circuit fixture present");
     let parsed = parse_public_blob(PUBLIC_BLOB).expect("public blob parses");
-    assert_eq!(parsed.trust_anchor_index, 0, "TestAnchorA index = 0");
+    assert_eq!(parsed.issuer_pk[0], 0x04, "issuer_pk SEC1 tag");
 }
 
 #[test]

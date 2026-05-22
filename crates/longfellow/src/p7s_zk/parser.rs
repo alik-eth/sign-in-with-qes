@@ -150,12 +150,9 @@ pub fn parse_witness_blob(blob: &[u8]) -> Result<ParsedWitness, anyhow::Error> {
         .read_vec(MAX_SIGNED_CONTENT)
         .context("witness: signed_content")?;
 
-    let json_pk_offset = r.read_u32_le().context("witness: json_pk_offset")?;
-    if (json_pk_offset as usize) > MAX_SIGNED_CONTENT - PK_HEX_LEN {
-        return Err(anyhow!("witness: json_pk_offset out of range"));
-    }
-    let pk_hex = r.read_array::<PK_HEX_LEN>().context("witness: pk_hex")?;
-
+    // v15 (combined schema migration): the witness blob no longer
+    // carries `json_pk_offset` / `pk_hex` — the holder `pk` field was
+    // removed from the schema.
     let json_nonce_offset = r.read_u32_le().context("witness: json_nonce_offset")?;
     if (json_nonce_offset as usize) > MAX_SIGNED_CONTENT - NONCE_HEX_LEN {
         return Err(anyhow!("witness: json_nonce_offset out of range"));
@@ -306,16 +303,9 @@ pub fn parse_witness_blob(blob: &[u8]) -> Result<ParsedWitness, anyhow::Error> {
             "witness: subject_dn_start_offset out of cert_tbs range"
         ));
     }
-    let trust_anchor_index = r.read_u32_le().context("witness: trust_anchor_index")?;
-    // Bound check against compile-time table size; mirrors in-circuit
-    // `vlt(trust_anchor_index, TRUST_ANCHOR_COUNT)`.
-    if trust_anchor_index >= TRUST_ANCHOR_COUNT {
-        return Err(anyhow!(
-            "witness: trust_anchor_index {} >= TRUST_ANCHOR_COUNT {}",
-            trust_anchor_index,
-            TRUST_ANCHOR_COUNT
-        ));
-    }
+    // v14 (off-circuit anchor redesign): the witness blob no longer
+    // carries `trust_anchor_index` — the issuer pubkey travels in the
+    // public blob, and the prover reads it from there.
 
     // v13 (Task #37) — variable-length X.520 serialNumber validation.
     // Belt-and-suspenders host mirror of the in-circuit gadget:
@@ -384,8 +374,6 @@ pub fn parse_witness_blob(blob: &[u8]) -> Result<ParsedWitness, anyhow::Error> {
         context,
         signed_content_len,
         signed_content,
-        json_pk_offset,
-        pk_hex,
         json_nonce_offset,
         nonce_hex,
         json_context_offset,
@@ -405,7 +393,6 @@ pub fn parse_witness_blob(blob: &[u8]) -> Result<ParsedWitness, anyhow::Error> {
         content_sig_s,
         subject_sn_offset_in_tbs,
         subject_dn_start_offset_in_tbs,
-        trust_anchor_index,
         holder_seed,
     })
 }
@@ -428,7 +415,8 @@ pub fn parse_public_blob(blob: &[u8]) -> Result<ParsedPublic, anyhow::Error> {
     }
 
     let context_hash = r.read_array::<32>().context("public: context_hash")?;
-    let pk = r.read_array::<PK_BYTES>().context("public: pk")?;
+    // v15 (combined schema migration): no holder `pk` — removed from
+    // the public blob schema.
     let nonce = r.read_array::<NONCE_BYTES>().context("public: nonce")?;
     let nullifier = r.read_array::<NULLIFIER_LEN>().context("public: nullifier")?;
     let enroll_commit = r
@@ -438,12 +426,16 @@ pub fn parse_public_blob(blob: &[u8]) -> Result<ParsedPublic, anyhow::Error> {
         .read_array::<ENROLL_NULLIFIER_LEN>()
         .context("public: enroll_nullifier")?;
 
-    let trust_anchor_index = r.read_u32_le().context("public: trust_anchor_index")?;
-    if trust_anchor_index >= TRUST_ANCHOR_COUNT {
+    // v14 (off-circuit anchor redesign): the trailing 4-byte
+    // `trust_anchor_index` is replaced by the 65-byte SEC1 issuer
+    // public key. Belt-and-suspenders: assert the uncompressed-point
+    // tag so a malformed blob fails here rather than at the sig-circuit
+    // field decode.
+    let issuer_pk = r.read_array::<PK_BYTES>().context("public: issuer_pk")?;
+    if issuer_pk[0] != 0x04 {
         return Err(anyhow!(
-            "public: trust_anchor_index {} >= TRUST_ANCHOR_COUNT {}",
-            trust_anchor_index,
-            TRUST_ANCHOR_COUNT
+            "public: issuer_pk is not a SEC1 uncompressed point (tag {:#x} != 0x04)",
+            issuer_pk[0]
         ));
     }
 
@@ -453,11 +445,10 @@ pub fn parse_public_blob(blob: &[u8]) -> Result<ParsedPublic, anyhow::Error> {
 
     Ok(ParsedPublic {
         context_hash,
-        pk,
         nonce,
         nullifier,
         enroll_commit,
         enroll_nullifier,
-        trust_anchor_index,
+        issuer_pk,
     })
 }

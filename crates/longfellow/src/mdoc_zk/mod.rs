@@ -28,7 +28,6 @@ use crate::mdoc_zk::{
 };
 use alloc::{
     borrow::{Cow, ToOwned},
-    string::String,
     vec,
     vec::Vec,
 };

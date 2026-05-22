@@ -9,12 +9,13 @@
 //! Any change here must be matched in both the C++ source and the
 //! pre-compiled circuit. Treat as a frozen ABI surface.
 
-/// Wire-format schema version baked into both blobs. v13 (Task #37)
-/// is the variable-length-serialNumber schema; the wire layout is
-/// byte-identical to v12 (holder-bound nullifier, 2026-04-28) — only
-/// this version u32 distinguishes them, so v12 and v13 blobs are
-/// mutually rejected at the parser version gate.
-pub const BLOB_SCHEMA_VERSION: u32 = 13;
+/// Wire-format schema version baked into both blobs. v15 (combined
+/// schema migration) is a hard fork over v14: it swaps the declaration
+/// phrase for a Terms-of-Service / Privacy-Policy acceptance statement
+/// and removes the holder `pk` field entirely — from the blob schema,
+/// the hash-circuit public inputs, and the witness blob. Hard fork —
+/// v14 and v15 blobs are mutually rejected at the parser version gate.
+pub const BLOB_SCHEMA_VERSION: u32 = 15;
 
 // ---- signed_content / context bounds ----
 
@@ -27,10 +28,9 @@ pub const CONTEXT_MAX_BYTES: usize = 32;
 
 // ---- hex-encoded JSON fields ----
 
-/// Length of an uncompressed SEC1 P-256 public key as lowercase hex
-/// (`04 || X[32] || Y[32]` = 65 bytes × 2 hex chars).
-pub const PK_HEX_LEN: usize = 130;
-/// Decoded P-256 public key length in bytes (uncompressed SEC1).
+/// Decoded P-256 public key length in bytes (uncompressed SEC1). v15
+/// (combined schema migration) removed the holder `pk`; this is now
+/// only the byte length of the `issuer_pk` SEC1 point.
 pub const PK_BYTES: usize = 65;
 
 /// Decoded freshness nonce length in bytes.
@@ -117,15 +117,10 @@ pub const HOLDER_SEED_LEN: usize = 32;
 
 // ---- declaration whitelist ----
 
-/// Compile-time declaration phrase length asserted in-circuit.
-pub const DECLARATION_LEN: usize = 510;
-
-// ---- trust anchor table ----
-
-/// Compile-time trust-anchor table size mirrored from the pre-compiled
-/// circuit. Bound-checked in-circuit via `vlt(trust_anchor_index,
-/// TRUST_ANCHOR_COUNT)`. Currently 2: TestAnchorA + TestAnchorB.
-pub const TRUST_ANCHOR_COUNT: u32 = 2;
+/// Compile-time declaration phrase length asserted in-circuit. v15
+/// (combined schema migration) swapped the phrase for a shorter
+/// Terms-of-Service / Privacy-Policy acceptance statement.
+pub const DECLARATION_LEN: usize = 473;
 
 // ---- (r, s) raw scalar bytes ----
 
@@ -142,29 +137,23 @@ pub const ECDSA_SCALAR_LEN: usize = 32;
 // verifier to reject otherwise-valid proofs. Treat as a frozen ABI.
 // ---------------------------------------------------------------------------
 
-/// Number of public-input wires for `pk_bytes` on the HASH circuit
-/// (65 bytes × 8 bits = 520 wires, LSB-first per byte). Mirrors C++
-/// `kHashPubPk = kPkBytes * 8`.
-pub const PK_PUB_BITS: usize = PK_BYTES * 8;
-
 /// Number of public-input wires for `nonce_bytes` on the HASH circuit
 /// (32 bytes × 8 bits = 256 wires, LSB-first per byte). Mirrors C++
 /// `kHashPubNonce = kNonceBytes * 8`.
 pub const NONCE_PUB_BITS: usize = NONCE_BYTES * 8;
 
-/// Pre-MAC public-input wire count for the HASH circuit (1833).
-/// Equal to: 1 (const) + 256 (context_hash) + 520 (pk) + 256 (nonce) +
-/// 256 (nullifier) + 256 (enroll_commit) + 256 (enroll_nullifier) + 32
-/// (trust_anchor_index). Mirrors C++ `kHashPubPreMac` and the
-/// `static_assert(kHashPubPreMac == 1833)` (`p7s_zk.cc:487`).
+/// Pre-MAC public-input wire count for the HASH circuit (1281, v15).
+/// Equal to: 1 (const) + 256 (context_hash) + 256 (nonce) + 256
+/// (nullifier) + 256 (enroll_commit) + 256 (enroll_nullifier).
+/// v15 (combined schema migration) dropped the 520-wire holder `pk`
+/// region — the hash circuit no longer binds the holder public key.
+/// Mirrors C++ `kHashPubPreMac`.
 pub const HASH_PUB_PRE_MAC: usize = 1
     + 256
-    + PK_PUB_BITS
     + NONCE_PUB_BITS
     + 256
     + 256
-    + 256
-    + 32;
+    + 256;
 
 /// Number of MAC values bound across the hash + sig field split
 /// (4 messages × 2 GF(2^128) halves/message = 8). Mirrors C++
@@ -177,15 +166,16 @@ pub const TOTAL_MAC_VALUES: usize = 8;
 /// `kHashMacInputWires = kTotalMacValues + 1`.
 pub const HASH_MAC_INPUT_WIRES: usize = TOTAL_MAC_VALUES + 1;
 
-/// Total HASH-circuit public inputs = pre-MAC + MAC region. Pinned at
-/// 1842 by C++ `static_assert(kHashPubTotal == 1842)`.
+/// Total HASH-circuit public inputs = pre-MAC + MAC region (1290, v15).
+/// Mirrors C++ `static_assert(kHashPubTotal == 1290)`.
 pub const HASH_PUB_TOTAL: usize = HASH_PUB_PRE_MAC + HASH_MAC_INPUT_WIRES;
 
 /// SIG-circuit const-1 wire count (auto-allocated wire 0).
 pub const SIG_PUB_CONST: usize = 1;
 
-/// SIG-circuit `trust_anchor_index` public-input wire count (1 EltW).
-pub const SIG_PUB_TRUST_ANCHOR_IDX: usize = 1;
+/// SIG-circuit issuer-public-key public-input wire count (v14):
+/// `root_pk_x` + `root_pk_y`, one native `Fp256Base` EltW each.
+pub const SIG_PUB_ISSUER_PK: usize = 2;
 
 /// Per-MAC-value bit-decomposition width on the SIG circuit
 /// (`Fp256Base` can't hold a 128-bit GF(2^128) element as one wire,
@@ -196,17 +186,17 @@ pub const SIG_MAC_BITS_PER_WIRE: usize = 128;
 /// Mirrors C++ `kSigMacInputWires`.
 pub const SIG_MAC_INPUT_WIRES: usize = (TOTAL_MAC_VALUES + 1) * SIG_MAC_BITS_PER_WIRE;
 
-/// Total SIG-circuit public inputs. Pinned at 1154 by C++
-/// `static_assert(kSigPubTotal == 1154)`.
-pub const SIG_PUB_TOTAL: usize = SIG_PUB_CONST + SIG_PUB_TRUST_ANCHOR_IDX + SIG_MAC_INPUT_WIRES;
+/// Total SIG-circuit public inputs (1155, v14). Mirrors C++
+/// `static_assert(kSigPubTotal == 1155)`.
+pub const SIG_PUB_TOTAL: usize = SIG_PUB_CONST + SIG_PUB_ISSUER_PK + SIG_MAC_INPUT_WIRES;
 
 /// Wire index where the hash-circuit MAC region begins. Mirrors C++
 /// `kHashMacIndex`.
 pub const HASH_MAC_INDEX: usize = HASH_PUB_PRE_MAC;
 
-/// Wire index where the sig-circuit MAC region begins. Mirrors C++
-/// `kSigMacIndex`.
-pub const SIG_MAC_INDEX: usize = SIG_PUB_CONST + SIG_PUB_TRUST_ANCHOR_IDX;
+/// Wire index where the sig-circuit MAC region begins (3, v14).
+/// Mirrors C++ `kSigMacIndex`.
+pub const SIG_MAC_INDEX: usize = SIG_PUB_CONST + SIG_PUB_ISSUER_PK;
 
 // ---------------------------------------------------------------------------
 // Wire-layout split + public-input fill (mirrors C++
@@ -222,27 +212,27 @@ use crate::fields::{FieldElement, field2_128::Field2_128, fieldp256::FieldP256};
 
 use super::public_inputs::ParsedPublic;
 
-/// Hash-circuit public-input layout (Field2_128, kHashPubTotal = 1842 wires).
+/// Hash-circuit public-input layout (Field2_128, kHashPubTotal = 1290 wires, v15).
 ///
 ///   [0]                              = const 1 (`Fs.one()`)
 ///   [1 .. 1 + 256)                   = context_hash v256 (push_target order)
-///   [257 .. 257 + 520)               = pk_bytes (65 × v8, LSB-first per byte)
-///   [777 .. 777 + 256)               = nonce_bytes (32 × v8, LSB-first per byte)
-///   [1033 .. 1033 + 256)             = nullifier (push_target order)
-///   [1289 .. 1289 + 256)             = enroll_commit (push_target order)
-///   [1545 .. 1545 + 256)             = enroll_nullifier (push_target order)
-///   [1801 .. 1801 + 32)              = trust_anchor_index v32 (LSB-first u32)
-///   [1833 .. 1833 + 8)               = mac values (8 native EltW)
-///   [1841]                           = av (native EltW)
+///   [257 .. 257 + 256)               = nonce_bytes (32 × v8, LSB-first per byte)
+///   [513 .. 513 + 256)               = nullifier (push_target order)
+///   [769 .. 769 + 256)               = enroll_commit (push_target order)
+///   [1025 .. 1025 + 256)             = enroll_nullifier (push_target order)
+///   [1281 .. 1281 + 8)               = mac values (8 native EltW)
+///   [1289]                           = av (native EltW)
+///
+/// v15 (combined schema migration) removed the 520-wire holder `pk`
+/// region that v14 placed at [257..777]; the hash circuit no longer
+/// binds the holder public key.
 pub(crate) struct SplitHashStatement<'a> {
     pub implicit_one: &'a mut Field2_128,
     pub context_hash: &'a mut [Field2_128; 256],
-    pub pk: &'a mut [Field2_128; PK_PUB_BITS],
     pub nonce: &'a mut [Field2_128; NONCE_PUB_BITS],
     pub nullifier: &'a mut [Field2_128; 256],
     pub enroll_commit: &'a mut [Field2_128; 256],
     pub enroll_nullifier: &'a mut [Field2_128; 256],
-    pub trust_anchor_index: &'a mut [Field2_128; 32],
     /// 8 mac values + av, native EltW each (filled post-commit).
     pub mac_region: &'a mut [Field2_128; HASH_MAC_INPUT_WIRES],
 }
@@ -260,36 +250,38 @@ pub(crate) fn split_hash_statement(slice: &mut [Field2_128]) -> SplitHashStateme
 
     let (implicit_one, rest) = slice.split_first_mut().unwrap();
     let (context_hash, rest) = rest.split_at_mut(256);
-    let (pk, rest) = rest.split_at_mut(PK_PUB_BITS);
     let (nonce, rest) = rest.split_at_mut(NONCE_PUB_BITS);
     let (nullifier, rest) = rest.split_at_mut(256);
     let (enroll_commit, rest) = rest.split_at_mut(256);
     let (enroll_nullifier, rest) = rest.split_at_mut(256);
-    let (trust_anchor_index, rest) = rest.split_at_mut(32);
     let (mac_region, rest) = rest.split_at_mut(HASH_MAC_INPUT_WIRES);
     assert!(rest.is_empty());
 
     SplitHashStatement {
         implicit_one,
         context_hash: context_hash.try_into().unwrap(),
-        pk: pk.try_into().unwrap(),
         nonce: nonce.try_into().unwrap(),
         nullifier: nullifier.try_into().unwrap(),
         enroll_commit: enroll_commit.try_into().unwrap(),
         enroll_nullifier: enroll_nullifier.try_into().unwrap(),
-        trust_anchor_index: trust_anchor_index.try_into().unwrap(),
         mac_region: mac_region.try_into().unwrap(),
     }
 }
 
-/// Sig-circuit public-input layout (FieldP256, kSigPubTotal = 1154 wires).
+/// Sig-circuit public-input layout (FieldP256, kSigPubTotal = 1155 wires, v14).
 ///
 ///   [0]                              = const 1
-///   [1]                              = trust_anchor_index (single EltW, of_scalar)
-///   [2 .. 2 + 1152)                  = mac region: 9 × v128 = 1152 bit-wires (LSB-first)
+///   [1]                              = root_pk_x (issuer pubkey X, native EltW)
+///   [2]                              = root_pk_y (issuer pubkey Y, native EltW)
+///   [3 .. 3 + 1152)                  = mac region: 9 × v128 = 1152 bit-wires (LSB-first)
+///
+/// v14 (off-circuit anchor redesign) replaced the single
+/// `trust_anchor_index` EltW that v13 placed at [1] with the issuer
+/// pubkey point `(root_pk_x, root_pk_y)`.
 pub(crate) struct SplitSigStatement<'a> {
     pub implicit_one: &'a mut FieldP256,
-    pub trust_anchor_index: &'a mut FieldP256,
+    pub root_pk_x: &'a mut FieldP256,
+    pub root_pk_y: &'a mut FieldP256,
     pub mac_region: &'a mut [FieldP256; SIG_MAC_INPUT_WIRES],
 }
 
@@ -305,13 +297,15 @@ pub(crate) fn split_sig_statement(slice: &mut [FieldP256]) -> SplitSigStatement<
     );
 
     let (implicit_one, rest) = slice.split_first_mut().unwrap();
-    let (trust_anchor_index, rest) = rest.split_first_mut().unwrap();
+    let (root_pk_x, rest) = rest.split_first_mut().unwrap();
+    let (root_pk_y, rest) = rest.split_first_mut().unwrap();
     let (mac_region, rest) = rest.split_at_mut(SIG_MAC_INPUT_WIRES);
     assert!(rest.is_empty());
 
     SplitSigStatement {
         implicit_one,
-        trust_anchor_index,
+        root_pk_x,
+        root_pk_y,
         mac_region: mac_region.try_into().unwrap(),
     }
 }
@@ -327,22 +321,52 @@ pub(crate) fn split_sig_statement(slice: &mut [FieldP256]) -> SplitSigStatement<
 pub(crate) fn fill_hash_public_pre_mac(view: &mut SplitHashStatement<'_>, pub_: &ParsedPublic) {
     *view.implicit_one = Field2_128::ONE;
     push_target_be(view.context_hash, &pub_.context_hash);
-    push_bytes_lsb_first(view.pk, &pub_.pk);
     push_bytes_lsb_first(view.nonce, &pub_.nonce);
     push_target_be(view.nullifier, &pub_.nullifier);
     push_target_be(view.enroll_commit, &pub_.enroll_commit);
     push_target_be(view.enroll_nullifier, &pub_.enroll_nullifier);
-    push_uint_lsb_first_u32(view.trust_anchor_index, pub_.trust_anchor_index);
 }
 
-/// Fill the const-1 + trust-anchor-index region of a sig-circuit
-/// public-input statement. The MAC region is left untouched.
+/// Fill the const-1 + issuer-pubkey region of a sig-circuit
+/// public-input statement (v14). The MAC region is left untouched.
 ///
-/// Mirrors the verifier-side fill at `p7s_zk.cc:2799-2806` and the
-/// prover-side at `p7s_zk.cc:2592-2596`.
-pub(crate) fn fill_sig_public_pre_mac(view: &mut SplitSigStatement<'_>, pub_: &ParsedPublic) {
+/// `root_pk_x` / `root_pk_y` are the issuer pubkey point coordinates
+/// as native `Fp256Base` elements (parse via [`issuer_pk_to_fields`]).
+pub(crate) fn fill_sig_public_pre_mac(
+    view: &mut SplitSigStatement<'_>,
+    root_pk_x: FieldP256,
+    root_pk_y: FieldP256,
+) {
     *view.implicit_one = FieldP256::ONE;
-    *view.trust_anchor_index = FieldP256::from_u128(u128::from(pub_.trust_anchor_index));
+    *view.root_pk_x = root_pk_x;
+    *view.root_pk_y = root_pk_y;
+}
+
+/// Decode a 65-byte SEC1 uncompressed `issuer_pk` (`0x04 || X || Y`,
+/// both coordinates big-endian) into the `(X, Y)` pair of native
+/// `FieldP256` elements the sig circuit's `root_pk_x` / `root_pk_y`
+/// public inputs expect.
+///
+/// Returns `None` if the SEC1 tag byte is not `0x04` or either
+/// coordinate is not a canonical field element.
+pub(crate) fn issuer_pk_to_fields(
+    issuer_pk: &[u8; PK_BYTES],
+) -> Option<(FieldP256, FieldP256)> {
+    if issuer_pk[0] != 0x04 {
+        return None;
+    }
+    let x = fieldp256_from_be(&issuer_pk[1..33])?;
+    let y = fieldp256_from_be(&issuer_pk[33..65])?;
+    Some((x, y))
+}
+
+/// Decode a 32-byte big-endian buffer into a `FieldP256` element.
+fn fieldp256_from_be(be: &[u8]) -> Option<FieldP256> {
+    let mut le = [0u8; 32];
+    for i in 0..32 {
+        le[i] = be[31 - i];
+    }
+    FieldP256::try_from(&le).ok()
 }
 
 /// Write the post-commit MAC values + `av` challenge into the HASH-circuit
@@ -413,15 +437,19 @@ pub(crate) fn build_hash_public_region(pub_: &ParsedPublic) -> alloc::vec::Vec<F
     buf
 }
 
-/// Allocate and fully-fill a sig-side public-input region. Returns a
-/// `Vec<FieldP256>` pre-sized to `SIG_PUB_TOTAL`; the MAC sub-region is left
-/// at `FieldP256::ZERO` placeholders (overwritten post-commit by
+/// Allocate and fully-fill a sig-side public-input region (v14).
+/// Returns a `Vec<FieldP256>` pre-sized to `SIG_PUB_TOTAL` with the
+/// const-1 and issuer-pubkey wires set; the MAC sub-region is left at
+/// `FieldP256::ZERO` placeholders (overwritten post-commit by
 /// `fill_sig_mac_region`).
-pub(crate) fn build_sig_public_region(pub_: &ParsedPublic) -> alloc::vec::Vec<FieldP256> {
+pub(crate) fn build_sig_public_region(
+    root_pk_x: FieldP256,
+    root_pk_y: FieldP256,
+) -> alloc::vec::Vec<FieldP256> {
     let mut buf = alloc::vec![FieldP256::ZERO; SIG_PUB_TOTAL];
     {
         let mut view = split_sig_statement(&mut buf);
-        fill_sig_public_pre_mac(&mut view, pub_);
+        fill_sig_public_pre_mac(&mut view, root_pk_x, root_pk_y);
     }
     buf
 }
@@ -457,15 +485,6 @@ fn push_bytes_lsb_first<const N_BITS: usize>(out: &mut [Field2_128; N_BITS], byt
     }
 }
 
-/// k-bit LSB-first u32 expansion. Matches C++ `push_uint`
-/// (`p7s_zk.cc:1564`); used for the v32 trust_anchor_index region.
-fn push_uint_lsb_first_u32<const K: usize>(out: &mut [Field2_128; K], value: u32) {
-    for j in 0..K {
-        let bit = ((value >> j) & 1) as u8;
-        out[j] = if bit == 1 { Field2_128::ONE } else { Field2_128::ZERO };
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -473,31 +492,38 @@ mod tests {
     use alloc::vec::Vec;
 
     fn dummy_public() -> ParsedPublic {
+        // SEC1 issuer_pk placeholder: 0x04 tag + 64 zero bytes. Layout
+        // tests that touch the sig side pass explicit FieldP256 values,
+        // so the exact issuer_pk bytes here are immaterial.
+        let mut issuer_pk = [0u8; PK_BYTES];
+        issuer_pk[0] = 0x04;
         ParsedPublic {
             context_hash: [0xAB; 32],
-            pk: [0x55; PK_BYTES],
             nonce: [0xCD; NONCE_BYTES],
             nullifier: [0x11; NULLIFIER_LEN],
             enroll_commit: [0x22; ENROLL_COMMIT_LEN],
             enroll_nullifier: [0x33; ENROLL_NULLIFIER_LEN],
-            trust_anchor_index: 1,
+            issuer_pk,
         }
     }
 
     #[test]
     fn hash_pub_total_matches_cpp_constant() {
-        // Mirrors `static_assert(kHashPubTotal == 1842)` (p7s_zk.cc:489).
-        assert_eq!(HASH_PUB_TOTAL, 1842);
-        assert_eq!(HASH_PUB_PRE_MAC, 1833);
+        // v15 combined schema migration: the 520-wire holder `pk`
+        // region is gone. Mirrors `static_assert(kHashPubTotal == 1290)`.
+        assert_eq!(HASH_PUB_TOTAL, 1290);
+        assert_eq!(HASH_PUB_PRE_MAC, 1281);
         assert_eq!(HASH_MAC_INPUT_WIRES, 9);
+        assert_eq!(HASH_MAC_INDEX, 1281);
     }
 
     #[test]
     fn sig_pub_total_matches_cpp_constant() {
-        // Mirrors `static_assert(kSigPubTotal == 1154)` (p7s_zk.cc:562).
-        assert_eq!(SIG_PUB_TOTAL, 1154);
+        // v14: trust_anchor_index (1 EltW) → root_pk_x + root_pk_y (2 EltW).
+        // Mirrors `static_assert(kSigPubTotal == 1155)`.
+        assert_eq!(SIG_PUB_TOTAL, 1155);
         assert_eq!(SIG_MAC_INPUT_WIRES, 1152);
-        assert_eq!(SIG_MAC_INDEX, 2);
+        assert_eq!(SIG_MAC_INDEX, 3);
     }
 
     #[test]
@@ -513,19 +539,15 @@ mod tests {
     }
 
     #[test]
-    fn fill_hash_public_pre_mac_writes_implicit_one_and_index() {
+    fn fill_hash_public_pre_mac_writes_implicit_one_and_leaves_mac_zero() {
         let mut buf: Vec<Field2_128> = vec![Field2_128::ZERO; HASH_PUB_TOTAL];
         let pub_ = dummy_public();
         let mut view = split_hash_statement(&mut buf);
         fill_hash_public_pre_mac(&mut view, &pub_);
         // Implicit one slot.
         assert_eq!(buf[0], Field2_128::ONE);
-        // trust_anchor_index = 1 → bit0 = 1, bits 1..32 = 0.
-        assert_eq!(buf[1801], Field2_128::ONE);
-        for j in 1..32 {
-            assert_eq!(buf[1801 + j], Field2_128::ZERO);
-        }
-        // MAC region untouched (placeholder zeros).
+        // v14: no trust_anchor_index region; the MAC region begins
+        // right after enroll_nullifier and stays at placeholder zeros.
         for w in &buf[HASH_MAC_INDEX..HASH_PUB_TOTAL] {
             assert_eq!(*w, Field2_128::ZERO);
         }
@@ -533,16 +555,17 @@ mod tests {
 
     #[test]
     fn fill_hash_public_pre_mac_context_hash_byte_bit_ordering() {
-        // context_hash byte 31 controls wires [248..256) within the
-        // 256-wire context_hash region (which starts at wire 1).
-        // 0xA5 = 0b1010_0101 → LSB-first bits: 1,0,1,0,0,1,0,1.
+        // `push_target_be` lays the 32-byte digest out big-endian: digest
+        // byte 31 (the last byte) maps to the FIRST 8 wires [0..8) of the
+        // 256-wire context_hash region (which starts at wire 1), LSB-first
+        // within the byte. 0xA5 = 0b1010_0101 → LSB-first: 1,0,1,0,0,1,0,1.
         let mut pub_ = dummy_public();
         pub_.context_hash = [0; 32];
         pub_.context_hash[31] = 0xA5;
         let mut buf: Vec<Field2_128> = vec![Field2_128::ZERO; HASH_PUB_TOTAL];
         let mut view = split_hash_statement(&mut buf);
         fill_hash_public_pre_mac(&mut view, &pub_);
-        let base = 1 + 248;
+        let base = 1;
         let expected = [1u8, 0, 1, 0, 0, 1, 0, 1];
         for (i, &b) in expected.iter().enumerate() {
             let want = if b == 1 { Field2_128::ONE } else { Field2_128::ZERO };
@@ -551,12 +574,14 @@ mod tests {
     }
 
     #[test]
-    fn fill_hash_public_pre_mac_pk_byte_bit_ordering() {
-        // pk byte 0 controls wires [257..265). 0x55 = 0b0101_0101 →
-        // LSB-first: 1,0,1,0,1,0,1,0.
+    fn fill_hash_public_pre_mac_nonce_byte_bit_ordering() {
+        // v15 (combined schema migration): the holder `pk` region is
+        // gone; nonce byte 0 now controls wires [257..265) — directly
+        // after context_hash. 0x55 = 0b0101_0101 → LSB-first:
+        // 1,0,1,0,1,0,1,0.
         let mut pub_ = dummy_public();
-        pub_.pk = [0; PK_BYTES];
-        pub_.pk[0] = 0x55;
+        pub_.nonce = [0; NONCE_BYTES];
+        pub_.nonce[0] = 0x55;
         let mut buf: Vec<Field2_128> = vec![Field2_128::ZERO; HASH_PUB_TOTAL];
         let mut view = split_hash_statement(&mut buf);
         fill_hash_public_pre_mac(&mut view, &pub_);
@@ -564,18 +589,22 @@ mod tests {
         let expected = [1u8, 0, 1, 0, 1, 0, 1, 0];
         for (i, &b) in expected.iter().enumerate() {
             let want = if b == 1 { Field2_128::ONE } else { Field2_128::ZERO };
-            assert_eq!(buf[base + i], want, "pk byte 0 bit {i} mismatch");
+            assert_eq!(buf[base + i], want, "nonce byte 0 bit {i} mismatch");
         }
     }
 
     #[test]
-    fn fill_sig_public_pre_mac_lifts_trust_anchor_index() {
+    fn fill_sig_public_pre_mac_writes_const_one_and_issuer_pk() {
         let mut buf: Vec<FieldP256> = vec![FieldP256::ZERO; SIG_PUB_TOTAL];
-        let pub_ = dummy_public();
-        let mut view = split_sig_statement(&mut buf);
-        fill_sig_public_pre_mac(&mut view, &pub_);
+        let x = FieldP256::from_u128(0x1234);
+        let y = FieldP256::from_u128(0x5678);
+        {
+            let mut view = split_sig_statement(&mut buf);
+            fill_sig_public_pre_mac(&mut view, x, y);
+        }
         assert_eq!(buf[0], FieldP256::ONE);
-        assert_eq!(buf[1], FieldP256::from_u128(1));
+        assert_eq!(buf[1], x, "root_pk_x at wire 1");
+        assert_eq!(buf[2], y, "root_pk_y at wire 2");
         // MAC region untouched.
         for w in &buf[SIG_MAC_INDEX..SIG_PUB_TOTAL] {
             assert_eq!(*w, FieldP256::ZERO);
@@ -583,13 +612,33 @@ mod tests {
     }
 
     #[test]
-    fn fill_sig_public_pre_mac_index_zero_round_trip() {
-        let mut buf: Vec<FieldP256> = vec![FieldP256::ZERO; SIG_PUB_TOTAL];
-        let mut pub_ = dummy_public();
-        pub_.trust_anchor_index = 0;
-        let mut view = split_sig_statement(&mut buf);
-        fill_sig_public_pre_mac(&mut view, &pub_);
-        assert_eq!(buf[1], FieldP256::ZERO);
+    fn build_sig_public_region_sets_issuer_pk_wires() {
+        let x = FieldP256::from_u128(7);
+        let y = FieldP256::from_u128(9);
+        let buf = build_sig_public_region(x, y);
+        assert_eq!(buf.len(), SIG_PUB_TOTAL);
+        assert_eq!(buf[0], FieldP256::ONE);
+        assert_eq!(buf[1], x);
+        assert_eq!(buf[2], y);
+    }
+
+    #[test]
+    fn issuer_pk_to_fields_rejects_bad_sec1_tag() {
+        let mut pk = [0u8; PK_BYTES];
+        pk[0] = 0x02; // compressed-point tag — not accepted
+        assert!(issuer_pk_to_fields(&pk).is_none());
+    }
+
+    #[test]
+    fn issuer_pk_to_fields_decodes_big_endian_coords() {
+        // X = 1, Y = 2 as 32-byte big-endian SEC1 coordinates.
+        let mut pk = [0u8; PK_BYTES];
+        pk[0] = 0x04;
+        pk[32] = 1; // X big-endian: least-significant byte
+        pk[64] = 2; // Y big-endian: least-significant byte
+        let (x, y) = issuer_pk_to_fields(&pk).expect("valid SEC1 small coords");
+        assert_eq!(x, FieldP256::from_u128(1));
+        assert_eq!(y, FieldP256::from_u128(2));
     }
 
     #[test]

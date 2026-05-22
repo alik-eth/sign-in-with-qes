@@ -29,12 +29,6 @@ pub struct ParsedWitness {
     /// emits via `to_ffi_bytes()`.
     pub signed_content: Vec<u8>,
 
-    /// Offset of `pk_hex` inside `signed_content`. Bound: + PK_HEX_LEN
-    /// must fit within `MAX_SIGNED_CONTENT`.
-    pub json_pk_offset: u32,
-    /// 130 ASCII lowercase hex chars (decodes to a 65-byte SEC1 pubkey).
-    pub pk_hex: [u8; PK_HEX_LEN],
-
     /// Offset of `nonce_hex` inside `signed_content`.
     pub json_nonce_offset: u32,
     /// 64 ASCII lowercase hex chars (decodes to a 32-byte nonce).
@@ -82,9 +76,6 @@ pub struct ParsedWitness {
     pub subject_sn_offset_in_tbs: u32,
     /// Offset of the outer Subject DN SEQUENCE inside `cert_tbs`.
     pub subject_dn_start_offset_in_tbs: u32,
-    /// Index into the compile-time `kTrustAnchors[]` table (0 selects
-    /// TestAnchorA, 1 selects TestAnchorB).
-    pub trust_anchor_index: u32,
 
     /// v12: 32-byte holder secret. Opaque entropy; the in-circuit
     /// invariants 13/14 prove the holder used the seed for which the

@@ -1,10 +1,11 @@
 //! Deterministic v12 (Plan 1, 2026-04-27) TestAnchorA fixture builder.
 //!
 //! Builds a CAdES-BES-flavoured CMS SignedData document from scratch
-//! using the `cms` and `x509-cert` crates. Reuses the same TestAnchorA
-//! root key seed as `gen_synthetic_fixtures.rs` so the produced cert
-//! chain anchors under `kTrustAnchors[0]` in the vendor circuit
-//! (byte-identical root pk).
+//! using the `cms` and `x509-cert` crates. The cert chain is anchored
+//! under the synthetic `TestAnchorA` root. Under the v14 off-circuit
+//! trusted-list design there is no in-circuit anchor table: the host
+//! parser extracts the issuer pubkey from the CMS `certificates` SET
+//! and the circuit emits it as a public output.
 //!
 //! Output: `crates/p7s/fixtures/testanchor-a-binding-v12.qkb.p7s`.
 //!
@@ -42,7 +43,7 @@ use x509_cert::serial_number::SerialNumber;
 use x509_cert::spki::SubjectPublicKeyInfoOwned;
 use x509_cert::time::Validity;
 
-// ── Deterministic seeds (match gen_synthetic_fixtures.rs ANCHORS[0]) ──
+// ── Deterministic seeds — synthetic TestAnchorA issuer ────────────────
 const ROOT_SEED: &[u8] = b"zk-eidas-test-anchor-A-root-v1";
 const SIGNER_SEED_BASE: &[u8] = b"zk-eidas-test-anchor-A-signer-v1";
 
@@ -54,9 +55,9 @@ const HOLDER_SEED: [u8; 32] = [0x42; 32];
 // 16-byte DIIA RNOKPP-shaped stable_id pinned in the cert subject DN.
 const STABLE_ID: &[u8; 16] = b"TINUA-1234567890";
 
-// 510-byte declaration phrase. Imported from the crate's public const
+// 473-byte declaration phrase. Imported from the crate's public const
 // (which is the single source of truth, byte-mirrored against vendor
-// `kDeclarationPhrase`). Pinned hex prefix unit test lives next to the
+// `kDeclarationPhrase`). Pinned SHA-256 unit test lives next to the
 // const definition.
 use p7s::DECLARATION_PHRASE;
 
@@ -126,10 +127,8 @@ fn build_subject_name(cn: &str, sn: &str) -> Name {
 }
 
 fn build_issuer_name() -> Name {
-    // Root cert subject = root issuer = self.
-    // Reg-code marker `TQSA-00000000-01` mirrors the existing TestAnchorA
-    // generator's `TRUST_ANCHOR_PROBES` so the parser's issuer-DN probe
-    // hits trust_anchor_index = 0.
+    // Root cert subject = root issuer = self. Reg-code marker
+    // `TQSA-00000000-01` identifies the synthetic TestAnchorA issuer.
     build_subject_name("TestAnchorA Root", "TQSA-00000000-01")
 }
 
@@ -205,20 +204,13 @@ fn main() {
 
     // ── Binding JSON with holder_seed_commit ──────────────────────────
     let enroll_commit = p7s::enroll_commit_v12(&HOLDER_SEED);
-    // PK in the JSON is a placeholder secp256k1 pk — invariant 4
-    // constrains it to the JSON bytes; for v12 fixture purposes we
-    // pin it deterministically. 0x04 || X || Y (uncompressed SEC1).
-    let mut json_pk = [0u8; 65];
-    json_pk[0] = 0x04;
-    for (i, b) in json_pk[1..].iter_mut().enumerate() {
-        *b = (i as u8).wrapping_mul(7).wrapping_add(11);
-    }
+    // v15 (combined schema migration): the holder `pk` JSON field is
+    // gone — the schema no longer carries the holder public key.
     let json_nonce: [u8; 32] = [0xAA; 32];
 
     let binding_json = format!(
         concat!(
             r#"{{"#,
-            r#""pk":"0x{pk}","#,
             r#""nonce":"0x{nonce}","#,
             r#""context":"0x","#,
             r#""holder_seed_commit":"0x{hsc}","#,
@@ -226,12 +218,11 @@ fn main() {
             r#""timestamp":1700000000"#,
             r#"}}"#,
         ),
-        pk = hex::encode(json_pk),
         nonce = hex::encode(json_nonce),
         hsc = hex::encode(enroll_commit),
-        // 510-byte declaration phrase, byte-identical to vendor
+        // 473-byte declaration phrase, byte-identical to vendor
         // `kDeclarationPhrase`. Required by invariant 10's
-        // `breq.assert_eq(decl_window, kDeclarationPhrase, 510)`.
+        // `breq.assert_eq(decl_window, kDeclarationPhrase, 473)`.
         decl = std::str::from_utf8(DECLARATION_PHRASE).expect("DECLARATION_PHRASE must be ASCII"),
     );
     let binding_bytes = binding_json.as_bytes();
@@ -275,17 +266,22 @@ fn main() {
     sd_builder
         .add_digest_algorithm(digest_alg)
         .expect("digest alg");
-    // Only include the signer cert. SET-OF-CERTIFICATES in DER is
-    // sorted lexicographically; if both root + signer are added, the
-    // root (TQSA-... < TINUA-...) sorts first and `first_x509_cert`
-    // in the parser picks the wrong cert. Trust-anchor pubkey is
-    // baked into kTrustAnchors[]; the verifier doesn't need the root
-    // in the certs field. The unused root_cert is kept around for
-    // potential future use (e.g. a verify-with-explicit-anchor flow).
-    let _ = &root_cert;
+    // v14 (off-circuit trusted-list redesign): the `certificates` SET
+    // carries BOTH the signer (leaf) cert AND its issuer/root cert —
+    // matching real CAdES p7s files, which embed the chain. The host
+    // parser (`select_signer_and_issuer_pk`) selects the signer via the
+    // SignerInfo's IssuerAndSerialNumber, then finds the issuer cert as
+    // the one whose subject DN equals the signer's issuer DN and reads
+    // `issuer_pk` off its SPKI. Selection is by identity, not position,
+    // so DER SET-OF ordering (which sorts root before signer) is
+    // irrelevant. `SetOfVec` sorts on encode → output stays
+    // byte-deterministic regardless of insertion order.
     sd_builder
         .add_certificate(CertificateChoices::Certificate(signer_cert.clone()))
         .expect("add signer cert");
+    sd_builder
+        .add_certificate(CertificateChoices::Certificate(root_cert.clone()))
+        .expect("add issuer (root) cert");
     sd_builder
         .add_signer_info::<SigningKey, DerSignature>(signer_info_builder)
         .expect("add signer info");
@@ -308,12 +304,24 @@ fn main() {
     fs::write(&out_path, &p7s_der).expect("write fixture");
     eprintln!("  wrote {}", out_path.display());
 
+    // ── Also emit the standalone root cert DER ───────────────────────
+    // The v14 off-circuit trusted-list check (apps/api, Task #6) seeds
+    // its trusted store with X.509 CA certs. The TestAnchorA root is
+    // already embedded in the p7s `certificates` SET; emitting it as a
+    // standalone DER here — from the SAME deterministic generator — keeps
+    // the trusted-store seed and the fixture in lockstep (no drift).
+    // Written next to the p7s output.
+    let root_der = root_cert.to_der().expect("encode root cert DER");
+    let root_der_path = out_path.with_file_name("testanchor-a-root.der");
+    fs::write(&root_der_path, &root_der).expect("write root cert DER");
+    eprintln!("  wrote {} ({} bytes)", root_der_path.display(), root_der.len());
+
     // ── Cross-check via the production parser ────────────────────────
     // Sanity-check that the produced fixture parses end-to-end. Any
     // parser error here means the generator drifted out of sync with
     // the parser's expected CMS / DN shape.
     eprintln!("  parsing back via build_witness...");
-    match p7s::build_witness(&p7s_der, b"0x", [0u8; 65], HOLDER_SEED) {
+    match p7s::build_witness(&p7s_der, b"0x", HOLDER_SEED) {
         Ok(witness) => {
             eprintln!(
                 "  parser ok: signed_content_len={}, cert_tbs_len={}, signed_attrs_len={}",

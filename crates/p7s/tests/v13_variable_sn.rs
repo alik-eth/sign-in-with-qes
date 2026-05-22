@@ -24,17 +24,9 @@ use p7s::{
 const HOLDER_SEED: [u8; 32] = [0x42; 32];
 const CONTEXT: &[u8] = b"0x";
 
-/// TestAnchorA root pubkey (SEC1 uncompressed). The variable-SN
-/// fixtures share `gen_v12_fixture.rs`'s `ROOT_SEED`
-/// (`zk-eidas-test-anchor-A-root-v1`), so this is their anchor too;
-/// `host_verify` ECDSA-verifies the cert chain against it.
-const TEST_ANCHOR_A_ROOT_PK: [u8; 65] = [
-    0x04, 0xe6, 0x2c, 0x46, 0xfd, 0x4a, 0xee, 0xef, 0x70, 0x0e, 0x93, 0x31, 0x14, 0xa1, 0xb8,
-    0x5a, 0xf9, 0x27, 0xa0, 0x07, 0x01, 0x9f, 0x15, 0x7e, 0x89, 0xf3, 0xec, 0x8a, 0x36, 0xd4,
-    0xdc, 0x08, 0xa3, 0xc3, 0x27, 0x05, 0x9b, 0x5c, 0xb8, 0xef, 0x63, 0x5d, 0xb4, 0xfc, 0x15,
-    0xe3, 0xda, 0x7e, 0xf1, 0x74, 0x33, 0x2e, 0xfd, 0x07, 0xb7, 0xef, 0x3a, 0x35, 0xc4, 0xb6,
-    0x94, 0x92, 0xa6, 0x4c, 0x28,
-];
+// Note: under the v14 off-circuit trusted-list redesign `host_verify`
+// extracts the issuer pubkey from the CMS `certificates` SET — there is
+// no externally-supplied root-pk constant.
 
 const VSN_07: &[u8] = include_bytes!("../fixtures/variable-sn/vsn-07-under-min.qkb.p7s");
 const VSN_08: &[u8] = include_bytes!("../fixtures/variable-sn/vsn-08-min.qkb.p7s");
@@ -48,7 +40,7 @@ const VSN_38: &[u8] = include_bytes!("../fixtures/variable-sn/vsn-38-over-max.qk
 /// `build_witness` must accept `fixture`, extract a `subject_sn_len`
 /// equal to `expect_len`, and the witness must host-verify cleanly.
 fn assert_accepts(fixture: &[u8], expect_len: usize) {
-    let w = build_witness(fixture, CONTEXT, TEST_ANCHOR_A_ROOT_PK, HOLDER_SEED)
+    let w = build_witness(fixture, CONTEXT, HOLDER_SEED)
         .unwrap_or_else(|e| panic!("expected accept, got reject: {e:?}"));
     assert_eq!(
         w.offsets.subject_sn_len, expect_len,
@@ -61,7 +53,7 @@ fn assert_accepts(fixture: &[u8], expect_len: usize) {
 /// `build_witness` must reject `fixture`; the error string must
 /// mention `expect_substr` so we pin *why* it was rejected.
 fn assert_rejects(fixture: &[u8], expect_substr: &str) {
-    match build_witness(fixture, CONTEXT, TEST_ANCHOR_A_ROOT_PK, HOLDER_SEED) {
+    match build_witness(fixture, CONTEXT, HOLDER_SEED) {
         Ok(_) => panic!("expected reject ({expect_substr}), got accept"),
         Err(e) => {
             let msg = format!("{e:?}");
@@ -144,7 +136,7 @@ fn enroll_nullifier_v13_is_length_sensitive() {
 fn enroll_nullifier_v13_kat_from_fixture() {
     use sha2::{Digest, Sha256};
 
-    let w = build_witness(VSN_22, CONTEXT, TEST_ANCHOR_A_ROOT_PK, HOLDER_SEED)
+    let w = build_witness(VSN_22, CONTEXT, HOLDER_SEED)
         .expect("vsn-22 must parse");
     let off = &w.offsets;
     let stable_id = &w.p7s_bytes[off.subject_sn_start..off.subject_sn_start + off.subject_sn_len];

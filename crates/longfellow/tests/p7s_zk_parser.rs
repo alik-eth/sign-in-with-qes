@@ -38,9 +38,7 @@ fn build_valid_witness_blob() -> Vec<u8> {
     blob.extend_from_slice(&0u32.to_le_bytes());
     blob.extend_from_slice(&[0u8; MAX_SIGNED_CONTENT]);
 
-    // pk.
-    blob.extend_from_slice(&0u32.to_le_bytes());
-    blob.extend_from_slice(&[b'0'; PK_HEX_LEN]);
+    // v15 (combined schema migration): no `json_pk_offset` / `pk_hex`.
 
     // nonce.
     blob.extend_from_slice(&0u32.to_le_bytes());
@@ -91,10 +89,9 @@ fn build_valid_witness_blob() -> Vec<u8> {
     blob.extend_from_slice(&[0u8; ECDSA_SCALAR_LEN]);
     blob.extend_from_slice(&[0u8; ECDSA_SCALAR_LEN]);
 
-    // v11 invariant 7 offsets + trust_anchor_index.
+    // invariant 7 offsets (the issuer pubkey lives in the public blob).
     blob.extend_from_slice(&100u32.to_le_bytes()); // subject_sn_offset
     blob.extend_from_slice(&0u32.to_le_bytes()); // subject_dn_start_offset
-    blob.extend_from_slice(&0u32.to_le_bytes()); // trust_anchor_index = 0
 
     // v12 holder_seed.
     blob.extend_from_slice(&[0u8; HOLDER_SEED_LEN]);
@@ -106,12 +103,15 @@ fn build_valid_public_blob() -> Vec<u8> {
     let mut blob = Vec::with_capacity(256);
     blob.extend_from_slice(&BLOB_SCHEMA_VERSION.to_le_bytes());
     blob.extend_from_slice(&[0u8; 32]);
-    blob.extend_from_slice(&[0u8; PK_BYTES]);
+    // v15 (combined schema migration): no holder `pk`.
     blob.extend_from_slice(&[0u8; NONCE_BYTES]);
     blob.extend_from_slice(&[0u8; NULLIFIER_LEN]);
     blob.extend_from_slice(&[0u8; ENROLL_COMMIT_LEN]);
     blob.extend_from_slice(&[0u8; ENROLL_NULLIFIER_LEN]);
-    blob.extend_from_slice(&0u32.to_le_bytes());
+    // 65-byte SEC1 issuer_pk — first byte must be the 0x04 tag.
+    let mut issuer_pk = [0u8; PK_BYTES];
+    issuer_pk[0] = 0x04;
+    blob.extend_from_slice(&issuer_pk);
     blob
 }
 
@@ -125,7 +125,6 @@ fn witness_round_trip_minimal() {
     assert_eq!(parsed.signed_attrs_len, 512);
     assert_eq!(parsed.subject_sn_offset_in_tbs, 100);
     assert_eq!(parsed.subject_dn_start_offset_in_tbs, 0);
-    assert_eq!(parsed.trust_anchor_index, 0);
     assert_eq!(parsed.holder_seed, [0u8; HOLDER_SEED_LEN]);
 }
 
@@ -143,8 +142,10 @@ fn witness_rejects_wrong_schema() {
 #[test]
 fn witness_rejects_bad_spki_prefix() {
     let mut blob = build_valid_witness_blob();
-    // cert_tbs lives at byte offset 1386 within the blob; corrupt its first byte.
-    let cert_tbs_pos = 1386;
+    // cert_tbs lives at byte offset 1252 within the blob (v15: −134
+    // after the `json_pk_offset` + `pk_hex` removal); corrupt its
+    // first byte.
+    let cert_tbs_pos = 1252;
     blob[cert_tbs_pos] ^= 0xff;
     let err = parse_witness_blob(&blob).expect_err("bad SPKI must reject");
     assert!(
@@ -168,29 +169,15 @@ fn witness_rejects_trailing_bytes() {
 fn witness_rejects_dn_start_after_sn() {
     let mut blob = build_valid_witness_blob();
     let len = blob.len();
-    // Tail layout (offsets back from end): holder_seed[32] |
-    // trust_anchor_index[4] | subject_dn_start_offset[4] |
-    // subject_sn_offset[4]. So dn_start sits at len-40.
-    let dn_start_pos = len - 40;
+    // Tail layout (v14, offsets back from end): holder_seed[32] |
+    // subject_dn_start_offset[4] | subject_sn_offset[4]. So dn_start
+    // sits at len-36.
+    let dn_start_pos = len - 36;
     blob[dn_start_pos..dn_start_pos + 4].copy_from_slice(&200u32.to_le_bytes());
     let err = parse_witness_blob(&blob).expect_err("dn_start >= sn must reject");
     assert!(
         err.to_string()
             .contains("subject_dn_start_offset must precede subject_sn_offset"),
-        "unexpected error: {err}"
-    );
-}
-
-#[test]
-fn witness_rejects_oob_trust_anchor() {
-    let mut blob = build_valid_witness_blob();
-    let len = blob.len();
-    let trust_anchor_pos = len - 36;
-    blob[trust_anchor_pos..trust_anchor_pos + 4]
-        .copy_from_slice(&TRUST_ANCHOR_COUNT.to_le_bytes());
-    let err = parse_witness_blob(&blob).expect_err("oob trust_anchor must reject");
-    assert!(
-        err.to_string().contains("trust_anchor_index"),
         "unexpected error: {err}"
     );
 }
@@ -220,7 +207,7 @@ fn witness_rejects_first_byte_not_a0() {
 fn public_round_trip() {
     let blob = build_valid_public_blob();
     let parsed = parse_public_blob(&blob).expect("minimal valid public must parse");
-    assert_eq!(parsed.trust_anchor_index, 0);
+    assert_eq!(parsed.issuer_pk[0], 0x04, "issuer_pk SEC1 tag");
     assert_eq!(parsed.context_hash, [0u8; 32]);
     assert_eq!(parsed.nullifier, [0u8; NULLIFIER_LEN]);
     assert_eq!(parsed.enroll_commit, [0u8; ENROLL_COMMIT_LEN]);
@@ -239,13 +226,15 @@ fn public_rejects_wrong_schema() {
 }
 
 #[test]
-fn public_rejects_oob_trust_anchor() {
+fn public_rejects_bad_issuer_pk_tag() {
     let mut blob = build_valid_public_blob();
     let len = blob.len();
-    blob[len - 4..len].copy_from_slice(&TRUST_ANCHOR_COUNT.to_le_bytes());
-    let err = parse_public_blob(&blob).expect_err("oob trust_anchor must reject");
+    // issuer_pk occupies the trailing 65 bytes; its first byte is the
+    // SEC1 tag and must be 0x04 (uncompressed point).
+    blob[len - PK_BYTES] = 0x02;
+    let err = parse_public_blob(&blob).expect_err("bad issuer_pk tag must reject");
     assert!(
-        err.to_string().contains("trust_anchor_index"),
+        err.to_string().contains("SEC1 uncompressed point"),
         "unexpected error: {err}"
     );
 }
@@ -262,11 +251,12 @@ fn public_rejects_trailing_bytes() {
 }
 
 #[test]
-fn public_blob_length_is_233() {
-    // v12 public blob is documented as 233 bytes (4 schema + 32 ctx_hash
-    // + 65 pk + 32 nonce + 32 nullifier + 32 enroll_commit + 32
-    // enroll_nullifier + 4 trust_anchor_index).
-    assert_eq!(build_valid_public_blob().len(), 233);
+fn public_blob_length_is_229() {
+    // v15 public blob is 229 bytes (4 schema + 32 ctx_hash + 32 nonce
+    // + 32 nullifier + 32 enroll_commit + 32 enroll_nullifier + 65
+    // issuer_pk). v15 (combined schema migration) dropped the holder
+    // `pk`.
+    assert_eq!(build_valid_public_blob().len(), 229);
 }
 
 /// Stub Ligero parameters good enough to exercise the constructor's

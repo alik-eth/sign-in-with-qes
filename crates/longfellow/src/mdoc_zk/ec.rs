@@ -8,7 +8,6 @@ use crate::{
 };
 #[cfg(feature = "prover")]
 use crate::mdoc_zk::EcdsaWitness;
-use alloc::vec::Vec;
 use anyhow::anyhow;
 use core::ops::Add;
 use subtle::{Choice, ConditionallySelectable, ConstantTimeEq, CtOption};

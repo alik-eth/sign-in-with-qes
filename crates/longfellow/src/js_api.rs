@@ -92,6 +92,117 @@ pub fn p7s_verify_v12_fixture(proof: &[u8]) -> Result<(), JsError> {
         .map_err(|e| JsError::new(&format!("{e:#}")))
 }
 
+/// Outcome of a real [`p7s_prove`] run: the proof plus the public
+/// statement it attests to.
+///
+/// `public_blob` is the canonical, schema-versioned input the server
+/// re-verifies the proof against; `nonce` / `enroll_nullifier` are the
+/// individual public outputs already decoded out of it for the UI. All
+/// getters return owned `Uint8Array`-backed buffers.
+#[wasm_bindgen]
+pub struct P7sProveResult {
+    proof: Vec<u8>,
+    public_blob: Vec<u8>,
+    nonce: Vec<u8>,
+    enroll_nullifier: Vec<u8>,
+    issuer_pk: Vec<u8>,
+}
+
+#[wasm_bindgen]
+impl P7sProveResult {
+    /// Serialized Longfellow proof bytes (schema-version-prefixed).
+    #[wasm_bindgen(getter)]
+    pub fn proof(&self) -> Vec<u8> {
+        self.proof.clone()
+    }
+
+    /// Canonical v15 public blob — the statement the server verifies
+    /// the proof against (`crate::p7s_zk::verify_v12`).
+    #[wasm_bindgen(getter)]
+    pub fn public_blob(&self) -> Vec<u8> {
+        self.public_blob.clone()
+    }
+
+    /// Freshness nonce from the binding JSON (32 bytes).
+    #[wasm_bindgen(getter)]
+    pub fn nonce(&self) -> Vec<u8> {
+        self.nonce.clone()
+    }
+
+    /// Enrollment nullifier (32 bytes) — the pseudonymous
+    /// "1 human = 1 account" sybil-resistance tag.
+    #[wasm_bindgen(getter)]
+    pub fn enroll_nullifier(&self) -> Vec<u8> {
+        self.enroll_nullifier.clone()
+    }
+
+    /// Issuer/root public key (65-byte SEC1 `04 || X || Y`) — a v14
+    /// circuit public output. The server checks it against its QTSP
+    /// trusted list off-circuit.
+    #[wasm_bindgen(getter)]
+    pub fn issuer_pk(&self) -> Vec<u8> {
+        self.issuer_pk.clone()
+    }
+}
+
+/// Prove a real user `.p7s` (a CAdES QES document) with the Longfellow
+/// p7s v15 prover.
+///
+/// Unlike [`p7s_prove_v12_fixture`] — which proves an embedded fixture
+/// — this builds the witness from caller-supplied bytes: it parses the
+/// `.p7s` via the `p7s` crate, serializes the v15 witness/public blob
+/// pair, runs the prover, and returns the proof alongside the public
+/// statement.
+///
+/// @param {Uint8Array} p7s_bytes - Raw PKCS#7/CMS `.p7s` DER bytes.
+/// @param {Uint8Array} challenge - The verifier-chosen context the
+///   per-app nullifier is scoped to. Must equal the `context` field of
+///   the QES-signed binding JSON.
+/// @param {Uint8Array} holder_seed - The 32-byte holder secret whose
+///   `SHA-256(0x03 || holder_seed)` commitment is embedded in the
+///   binding JSON; cross-checked by `build_witness` before proving.
+/// @returns {P7sProveResult}
+#[wasm_bindgen(skip_jsdoc)]
+pub fn p7s_prove(
+    p7s_bytes: &[u8],
+    challenge: &[u8],
+    holder_seed: &[u8],
+) -> Result<P7sProveResult, JsError> {
+    // The holder seed is a fixed 32-byte secret.
+    let seed: [u8; 32] = holder_seed.try_into().map_err(|_| {
+        JsError::new(&format!(
+            "holder_seed must be exactly 32 bytes, got {}",
+            holder_seed.len()
+        ))
+    })?;
+
+    // 1. Parse the `.p7s` and build the offsets-based witness. v14
+    //    (off-circuit anchor redesign): the host parser extracts the
+    //    issuer/root pubkey from the issuer cert in the p7s itself.
+    let witness = p7s::build_witness(p7s_bytes, challenge, seed)
+        .map_err(|e| JsError::new(&format!("build_witness: {e}")))?;
+
+    // 2. Serialize the witness into the v15 witness/public blob pair.
+    let (witness_blob, public_blob) = p7s::to_v15_blobs(&witness)
+        .map_err(|e| JsError::new(&format!("blob serialization: {e}")))?;
+
+    // 3. Run the Longfellow prover over the blob pair.
+    let proof = crate::p7s_zk::prove_v12(&witness_blob, &public_blob)
+        .map_err(|e| JsError::new(&format!("prove: {e:#}")))?;
+
+    // 4. Decode the public outputs back out of the public blob.
+    let parsed = crate::p7s_zk::parse_public_blob(&public_blob)
+        .map_err(|e| JsError::new(&format!("parse public blob: {e:#}")))?;
+
+    Ok(P7sProveResult {
+        proof,
+        public_blob,
+        nonce: parsed.nonce.to_vec(),
+        enroll_nullifier: parsed.enroll_nullifier.to_vec(),
+        issuer_pk: parsed.issuer_pk.to_vec(),
+    })
+}
+
 /// Current wasm linear-memory size in bytes. wasm memory only ever grows,
 /// so reading this immediately after a prove yields that run's peak.
 #[wasm_bindgen]

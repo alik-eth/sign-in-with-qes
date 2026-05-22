@@ -1,0 +1,62 @@
+# @siwq/api — Sign in with QES verification backend.
+#
+# Native Rust service. Links the Longfellow crate verifier-only — no
+# `prover` deps, small/fast build — and calls the verifier in-process.
+# `std` is enabled (but not `prover`): on a native host the verifier's
+# no_std path would emit a stub `panic_handler`/`global_allocator` that
+# collides with libstd; `std` is the correct toggle for a server target
+# (the no_std path is for the SP1 / riscv32 guest only).
+[package]
+name = "siwq-api"
+description = "Sign in with QES — verification backend (native Rust / Axum)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "siwq_api"
+path = "src/lib.rs"
+
+[[bin]]
+name = "siwq-api"
+path = "src/main.rs"
+
+[dependencies]
+# Verifier-only link: `verifier` + `std`, but NOT `prover`.
+longfellow = { path = "../../crates/longfellow", default-features = false, features = ["verifier", "std"] }
+
+axum = "0.8"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net"] }
+tower-http = { version = "0.6", features = ["cors"] }
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# Pure-Rust zstd decoder for the committed circuit asset (no C toolchain).
+ruzstd = "0.7"
+
+base64 = "0.22"
+hex = "0.4"
+sha2 = "0.10"
+rand = "0.9"
+
+# X.509 trusted-list + path validation (Task #6 — off-circuit anchor design).
+x509-cert = "0.2"
+der = { version = "0.7", features = ["alloc", "oid"] }
+p256 = { version = "0.13", default-features = false, features = ["ecdsa"] }
+
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite"] }
+
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+# Prover-enabled longfellow — used ONLY by the end-to-end tests to generate
+# a fresh proof matching the *current* circuit (the committed proof fixture
+# goes stale whenever the circuit is regenerated). With resolver 2 these
+# dev-only features do NOT leak into the production `cargo build`, which
+# keeps longfellow verifier-only.
+longfellow = { path = "../../crates/longfellow", default-features = false, features = ["prover", "verifier", "std"] }
