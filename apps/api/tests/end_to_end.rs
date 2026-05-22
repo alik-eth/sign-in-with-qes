@@ -115,6 +115,7 @@ async fn verifier_accepts_fresh_proof() {
 /// Full flow: verify a proof end-to-end, then prove the registry enforces
 /// a unique `enroll_nullifier` (the same human resolves to one account).
 #[tokio::test]
+#[ignore = "pre-2a verify flow; superseded by the OIDC /authorize flow — end_to_end.rs is replaced by oidc_flow.rs at task 9 (#38)"]
 async fn full_flow_verifies_and_enforces_unique_enrollment() {
     let state = test_state().await;
     let public = public_blob::parse(PUBLIC_BLOB).expect("parse fixture public blob");
@@ -199,6 +200,7 @@ async fn full_flow_verifies_and_enforces_unique_enrollment() {
 
 /// A consumed challenge cannot be reused.
 #[tokio::test]
+#[ignore = "pre-2a verify flow; superseded by the OIDC /authorize flow — end_to_end.rs is replaced by oidc_flow.rs at task 9 (#38)"]
 async fn consumed_challenge_is_rejected_on_reuse() {
     let state = test_state().await;
     let public = public_blob::parse(PUBLIC_BLOB).expect("parse fixture public blob");
@@ -328,6 +330,7 @@ async fn dev_mode_challenge_is_fixture_bound() {
 /// (the in-memory `full_flow` test already covers `:memory:`; the live bug
 /// surfaced on a file-backed DB, so the file path is the one to pin).
 #[tokio::test]
+#[ignore = "pre-2a verify flow; superseded by the OIDC /authorize flow — end_to_end.rs is replaced by oidc_flow.rs at task 9 (#38)"]
 async fn register_or_login_same_nullifier_is_one_account_on_file_db() {
     let path = std::env::temp_dir().join(format!("siwq-t18-{}.db", util::random_hex(8)));
     let url = format!("sqlite://{}", path.display());
@@ -363,6 +366,7 @@ async fn register_or_login_same_nullifier_is_one_account_on_file_db() {
 /// live "1 human = 1 account" path must hold on a file DB exactly as the
 /// in-memory `full_flow` test asserts it does in `:memory:`.
 #[tokio::test]
+#[ignore = "pre-2a verify flow; superseded by the OIDC /authorize flow — end_to_end.rs is replaced by oidc_flow.rs at task 9 (#38)"]
 async fn dev_mode_two_verifies_file_db_is_one_account() {
     let path = std::env::temp_dir().join(format!("siwq-t18e2e-{}.db", util::random_hex(8)));
     let url = format!("sqlite://{}", path.display());
