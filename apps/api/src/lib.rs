@@ -17,11 +17,13 @@ pub mod accounts;
 pub mod challenges;
 pub mod clients;
 pub mod config;
+pub mod dashboard;
 pub mod db;
 pub mod email;
 pub mod error;
 pub mod handlers;
 pub mod oidc;
+pub mod operators;
 pub mod pairwise;
 pub mod public_blob;
 pub mod state;
@@ -122,11 +124,20 @@ pub async fn run() -> anyhow::Result<()> {
 }
 
 /// Assemble the full application router: the non-OIDC routes
-/// ([`build_router`]) merged with the OpenID Connect surface
-/// ([`oidc::router`]) — discovery, JWKS, `/authorize`, `/token`, `/userinfo`.
+/// ([`build_router`]), the OpenID Connect surface ([`oidc::router`]) —
+/// discovery, JWKS, `/authorize`, `/token`, `/userinfo` — and the 2b RP
+/// operator dashboard ([`dashboard::dashboard_router`]).
 pub fn build_app(oidc_state: oidc::OidcState) -> axum::Router {
     let app_state = oidc_state.app.clone();
-    build_router(app_state).merge(oidc::router(oidc_state))
+    let dashboard_state = dashboard::DashboardState {
+        db: app_state.db.clone(),
+        config: Arc::clone(&app_state.config),
+        // 2b ships only the dev-mode logger; an SMTP sender is additive.
+        email: Arc::new(email::DevLogSender::new()),
+    };
+    build_router(app_state)
+        .merge(oidc::router(oidc_state))
+        .merge(dashboard::dashboard_router(dashboard_state))
 }
 
 /// Resolve a configured `host:port` into the socket address(es) to bind.
