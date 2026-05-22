@@ -6,6 +6,7 @@
 //! Task 4 lands discovery, JWKS, and ES256 ID-token signing; `/authorize`,
 //! `/token`, and `/userinfo` arrive in later tasks.
 
+pub mod codes;
 pub mod discovery;
 pub mod jwt;
 
