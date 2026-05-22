@@ -75,16 +75,24 @@ The store is hand-curated today (the embedded TestAnchorA QTSP root in
 an EUTL/LOTL importer can replace the curated set without touching the
 validation engine.
 
-## Enrollment registry (Sybil resistance)
+## Account model (Sybil resistance)
 
-SQLite. The `enrollments` table keys on `enroll_nullifier`
-(`PRIMARY KEY`) — this is what enforces **"1 human = 1 account"**: the
-first valid proof for a human creates the account; every later proof for
-the same human (even after a QES certificate renewal — `enroll_nullifier`
-is stable across renewals) resolves to that same account.
+SQLite. `accounts` is keyed on
+`account_key = HMAC-SHA256(pepper, enroll_nullifier)` — the raw
+`enroll_nullifier` is **never stored**. That key enforces
+**"1 human = 1 account"**: the first valid proof for a human creates the
+account; every later proof (even after a QES certificate renewal —
+`enroll_nullifier` is stable across renewals) resolves to the same
+`account_key`.
 
-Tables: `challenges`, `accounts`, `enrollments` (records `issuer_pk` as an
-audit trail), `sessions`.
+Tables: `challenges`, `relying_parties`, `accounts`, `pairwise` (the
+per-relying-party pseudonymous `sub`), `authorization_codes`,
+`access_tokens`.
+
+> **v16 → 2a is a hard fork.** The 2a schema replaces the v16
+> `enrollments` / id-keyed `accounts` / `sessions` tables; there is no
+> production data, so a stale pre-2a database file must be **deleted**, not
+> migrated.
 
 ## Run
 
@@ -102,6 +110,9 @@ cargo test -p siwq-api         # end-to-end tests (real verifier + fixtures)
 | `SIWQ_CHALLENGE_TTL_SECS` | `300` | Challenge validity |
 | `SIWQ_SESSION_TTL_SECS` | `86400` | Session validity |
 | `SIWQ_WEB_ORIGIN` | `http://localhost:5173` | CORS origin for `@siwq/web` |
+| `SIWQ_OIDC_ISSUER` | `http://localhost:8787` | OIDC issuer URL — `iss` claim / discovery base |
+| `SIWQ_OIDC_PEPPER` | — | base64 of the 32-byte HMAC pepper for `account_key` derivation (required for OIDC) |
+| `SIWQ_OIDC_SIGNING_KEY` | — | filesystem path to the PEM EC P-256 key that signs ES256 ID tokens (required for OIDC) |
 
 ### Dev mode (integration testing only)
 
