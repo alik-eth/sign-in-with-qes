@@ -29,6 +29,8 @@ longfellow = { path = "../../crates/longfellow", default-features = false, featu
 axum = "0.8"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net"] }
 tower-http = { version = "0.6", features = ["cors", "fs"] }
+# Object-safe async trait methods (`&dyn EmailSender`).
+async-trait = "0.1"
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

@@ -18,6 +18,7 @@ pub mod challenges;
 pub mod clients;
 pub mod config;
 pub mod db;
+pub mod email;
 pub mod error;
 pub mod handlers;
 pub mod oidc;
