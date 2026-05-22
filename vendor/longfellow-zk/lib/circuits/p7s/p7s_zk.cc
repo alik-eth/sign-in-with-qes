@@ -29,14 +29,14 @@
 //        content signature actually attests to. Host-witnessed
 //        offset `signed_attrs_md_offset` + 17-byte CMS
 //        messageDigest DER anchor on-wire.
-//   (7)  nullifier == SHA-256(stable_id[16] || context_raw[..])  — Task 34
-//        where stable_id is the 16-byte X.520 serialNumber value
-//        (OID 2.5.4.5) embedded in cert_tbs's Subject DN. 9-byte
-//        DER anchor on cert_tbs[subject_sn_offset..+9] + range
-//        check `subject_sn_offset > subject_dn_start_offset`
-//        (guards against the Issuer DN's serialNumber which has
-//        an identical 9-byte anchor — same X.520 ATV shape). New
-//        256-bit public output `nullifier`.
+//   (12) enroll_nullifier == SHA-256(0x02 || stable_id[0..L] ||
+//        ENROLL_DOMAIN_SEP) — the cross-app Sybil-resistance output.
+//        stable_id is the variable-length X.520 serialNumber value
+//        (OID 2.5.4.5) embedded in cert_tbs's Subject DN, gated by a
+//        9-byte DER anchor + the range check
+//        `subject_sn_offset > subject_dn_start_offset` (guards against
+//        the Issuer DN's serialNumber, an identical ATV shape).
+//        256-bit public output `enroll_nullifier`.
 //
 // -----------------------------------------------------------------------------
 // Blob protocol — schema history
@@ -317,9 +317,9 @@ using ContextHash = P7sHash<LC, kContextMaxBlocks>;
 using SignedContentHash = P7sHash<LC, kSignedContentMaxBlocks>;
 using CertTbsHash = P7sHash<LC, kCertTbsMaxBlocks>;
 using SignedAttrsHash = P7sHash<LC, kSignedAttrsMaxBlocks>;
-using NullifierHash = P7sHash<LC, kNullifierShaBlocks>;  // v11; rewired in v12
-using EnrollCommitHash = P7sHash<LC, kEnrollCommitShaBlocks>;        // v12
-using EnrollNullifierHash = P7sHash<LC, kEnrollNullifierShaBlocks>;  // v12
+// v16 (passkey removal): NullifierHash (invariant 7) + EnrollCommitHash
+// (invariant 14) deleted — both hashed the now-removed holder_seed.
+using EnrollNullifierHash = P7sHash<LC, kEnrollNullifierShaBlocks>;  // v12; kept v16
 using ByteRangeEqC = ByteRangeEq<LC>;
 using HexDecodeC = HexDecode<LC>;
 using RoutingC = Routing<LC>;
@@ -327,9 +327,7 @@ using ContextShaBw = ContextHash::ShaBlockWitness;
 using SignedContentShaBw = SignedContentHash::ShaBlockWitness;
 using CertTbsShaBw = CertTbsHash::ShaBlockWitness;
 using SignedAttrsShaBw = SignedAttrsHash::ShaBlockWitness;
-using NullifierShaBw = NullifierHash::ShaBlockWitness;  // v11; rewired in v12
-using EnrollCommitShaBw = EnrollCommitHash::ShaBlockWitness;        // v12
-using EnrollNullifierShaBw = EnrollNullifierHash::ShaBlockWitness;  // v12
+using EnrollNullifierShaBw = EnrollNullifierHash::ShaBlockWitness;  // v12; kept v16
 
 // 26-byte P-256 SPKI DER prefix — kept in both the host parser
 // (`crates/zk-eidas-p7s/src/parser.rs`) and the hash circuit's
@@ -421,17 +419,18 @@ static constexpr char kRootY[] =
 constexpr size_t kRate = 4;
 constexpr size_t kNreq = 189;
 
-// Transcript seed — bumped to "p7s-15-hash" for the v15 circuit fork
-// (declaration repurposed to a TOS/Privacy-Policy acceptance statement
-// + invariant-4/pk removal) so a v14 proof cannot be misinterpreted as
-// a v15 proof. A SINGLE Transcript instance is used for hash commit,
+// Transcript seed — bumped to "p7s-16-hash" for the v16 circuit fork
+// (holder_seed / passkey removal: invariants 7/13/14/15 and the
+// `nullifier` + `enroll_commit` public outputs deleted) so a v15
+// proof cannot be misinterpreted as a v16. A SINGLE Transcript
+// instance is used for hash commit,
 // av sampling, and sig commit/prove; both circuits share the same seed
 // (mirrors mdoc, which uses one transcript with circuit-specific
 // processing keyed by the distinct circuit structures themselves). The
 // per-circuit seed below names the hash-side convention; the sig side
 // consumes the same Transcript instance directly (no second seed — if
 // that changes, bump both).
-constexpr char kHashTranscriptSeed[] = "p7s-15-hash";
+constexpr char kHashTranscriptSeed[] = "p7s-16-hash";
 constexpr size_t kHashTranscriptSeedLen = sizeof(kHashTranscriptSeed) - 1;
 
 constexpr size_t kShaBlockBytes = 64;
@@ -513,78 +512,91 @@ static_assert((size_t{1} << kSignedContentLogN) == kMaxSignedContent,
 //         input, the `json_pk_offset`/`pk_hex`/`hi_lo_nibbles` private
 //         witnesses, and invariants 4a/4b. `kHashPubTotal` drops by
 //         520 wires (1810 → 1290).
-constexpr uint32_t kBlobSchemaVersion = 15;
+//
+// v16 (passkey removal — holder_seed deleted) — product-owner-driven,
+// one circuit fork. The QES becomes the user's sole credential, so the
+// wallet-resident `holder_seed` and everything derived from it go:
+//   * Circuit: invariants 7 (per-app nullifier), 13 (holder_seed_commit
+//     binding), 14 (enroll_commit), 15 (holder_seed wire equality) are
+//     DELETED, along with the `holder_seed[32]` private witness, the
+//     two NullifierHash / EnrollCommitHash SHA sub-circuits, and the
+//     `holder_seed_commit` JSON-window witnesses. Invariant 12
+//     (enroll_nullifier) and all CMS / cert-chain / declaration /
+//     freshness invariants are kept byte-for-byte.
+//   * Public blob: the `nullifier[32]` and `enroll_commit[32]` outputs
+//     are REMOVED. Total length shrinks from 229 to 165 bytes
+//     (4 schema | 32 context_hash | 32 nonce | 32 enroll_nullifier |
+//      65 issuer_pk).
+//   * Witness blob: `holder_seed[32]` and the `holder_seed_commit`
+//     locator (u32) + 64 hex chars are REMOVED.
+//   * Hash circuit: drops the `nullifier` + `enroll_commit` v256
+//     public inputs — `kHashPubTotal` falls by 512 wires (1290 → 778).
+constexpr uint32_t kBlobSchemaVersion = 16;
 
 // ===========================================================================
-// Hash-circuit public-input layout (v15 — invariant-4/pk removal).
-// v15 DELETES the `pk_bytes` v8x65 region that sat between
-// `context_hash` and `nonce_bytes`: the holder's JSON-declared `pk`
-// is no longer legally meaningful once the declaration is repurposed
-// to a TOS/Privacy-Policy acceptance statement, so invariant 4 and the
-// `pk` public output are removed entirely. Every region below pk
-// shifts DOWN by 520 wires; kHashMacIndex is still derived from
-// kHashPubPreMac so every downstream index stays correct.
+// Hash-circuit public-input layout (v16 — passkey / holder_seed removal).
+// v16 DELETES the `nullifier` and `enroll_commit` v256 public outputs
+// that sat between `nonce_bytes` and `enroll_nullifier_bytes`:
+// invariants 7 and 14 are gone with the holder_seed they hashed, so
+// neither output is produced. `enroll_nullifier_bytes` shifts DOWN by
+// 512 wires; kHashMacIndex is still derived from kHashPubPreMac so
+// every downstream index stays correct.
 //
-//   [0]                              = const 1
-//   [1 .. 1 + 256)                   = context_hash v256
-//   [257 .. 257 + 256)               = nonce_bytes (32 x v8)
-//   [513 .. 513 + 256)               = nullifier_bytes (32 x v8)    v11
-//   [769 .. 769 + 256)               = enroll_commit_bytes v256     v12
-//   [1025 .. 1025 + 256)             = enroll_nullifier_bytes v256  v12
-//   [1281 .. 1281 + kTotalMacValues) = mac values (EltW each).
-//   [1281 + kTotalMacValues]         = av (EltW)
-//   npub_in_hash = 1281 + kTotalMacValues + 1 = 1290
+//   [0]                            = const 1
+//   [1 .. 1 + 256)                 = context_hash v256
+//   [257 .. 257 + 256)             = nonce_bytes (32 x v8)
+//   [513 .. 513 + 256)             = enroll_nullifier_bytes v256  v12
+//   [769 .. 769 + kTotalMacValues) = mac values (EltW each).
+//   [769 + kTotalMacValues]        = av (EltW)
+//   npub_in_hash = 769 + kTotalMacValues + 1 = 778
 constexpr size_t kHashPubConst = 1;
 constexpr size_t kHashPubContextHash = 256;
 // v15: kHashPubPk (kPkBytes * 8 = 520) removed — invariant 4 deleted.
+// v16: kHashPubNullifier + kHashPubEnrollCommit (256 + 256) removed —
+// invariants 7 + 14 deleted with the holder_seed.
 constexpr size_t kHashPubNonce = kNonceBytes * 8;             // 256
-constexpr size_t kHashPubNullifier = kNullifierLen * 8;       // 256
-constexpr size_t kHashPubEnrollCommit = kEnrollCommitLen * 8;       // 256 (v12)
 constexpr size_t kHashPubEnrollNullifier = kEnrollNullifierLen * 8; // 256 (v12)
 constexpr size_t kHashPubPreMac =
     kHashPubConst + kHashPubContextHash + kHashPubNonce +
-    kHashPubNullifier + kHashPubEnrollCommit + kHashPubEnrollNullifier;
+    kHashPubEnrollNullifier;
 // Each hash-side MAC public input is 1 native EltW (GF2_128 is 128b
 // wide, and a v128 IS an EltW here). kTotalMacValues mac values +
 // 1 av = (kTotalMacValues + 1) EltW.
 constexpr size_t kHashMacInputWires = kTotalMacValues + 1;
 constexpr size_t kHashPubTotal = kHashPubPreMac + kHashMacInputWires;
-static_assert(kHashPubPreMac == 1281,
+static_assert(kHashPubPreMac == 769,
               "layout drift — update kHashPubPreMac comment & index");
-static_assert(kHashPubTotal == 1290,
+static_assert(kHashPubTotal == 778,
               "layout drift — update npub_in_hash comment");
 
 // Expected total wire count for the hash circuit (public + private +
 // SHA witnesses + MAC region). Pinned-value runtime guard symmetric
 // to `c_hash.npub_in == kHashPubTotal`. The WIRECOUNT log lines in
 // `build_hash_circuit` enumerate the per-region breakdown:
-//   1290   public inputs (kHashPubTotal)            ← v15 (was 1810)
-//    256   holder_seed[32]    × 8 bits
+//    778   public inputs (kHashPubTotal)            ← v16 (was 1290)
 //   3464   ctx region (numb + bw[1] + ctx_in[32])
 //   8192   signed_content[1024] × 8
 //   (v15: inv4 region — 2090 wires — DELETED)
+//   (v16: holder_seed[32] × 8 — 256 wires — DELETED)
 //   1034   inv5 (json_nonce_offset + nonce_hex[64] + nibbles[64])
 //     20   inv6 + inv10 (two log2(1024) offsets)
-//     10   inv13 offset
-//    512   inv13 hex chars
-//    512   inv13 nibbles
-//    256   inv13 bytes
+//   (v16: inv13 region — offset + hex + nibbles + bytes — DELETED)
 //   ... + signed_content_bw + cert_tbs + cert_tbs_bw + signed_attrs +
-//   signed_attrs_bw + nullifier/enroll witnesses + their bw +
+//   signed_attrs_bw + enroll_nullifier witness + its bw +
 //   message_digest + e/e2 digest_bytes + sig-bw witnesses + ...
+//   (v16: nullifier + enroll_commit witnesses + their bw — DELETED)
 //
 // New `vinput<W>()` calls in `build_hash_circuit` shift this total —
 // re-run the canary, read the new total from the eval_quad / build
 // log, update both the constant and the WIRECOUNT comment above.
 // v14: 273504 (v12/v13) minus the deleted trust_anchor_index v32 region.
-// v15: 273472 (v14) minus 2610 — invariant 4 deleted (520 public
-// pk_bytes wires + 2090 private inv4 witness wires) = 270862.
-// CONFIRMED (v15 circuit-tool smoke gate): the fatal `c_hash.ninputs`
-// guard below passed when circuit-tool dumped the v15 circuit, so
-// 270862 is the true hash-witness total. If a future `vinput<W>()`
-// change shifts it, that guard aborts the build and prints the new
-// value — update this constant and the WIRECOUNT comment from it.
-constexpr size_t kExpectedHashWitnessTotal_v12 = 270862;
+// v15: 273472 (v14) minus 2610 — invariant 4 deleted = 270862.
+// v16: 270862 (v15) minus the holder_seed witness + invariants
+// 7/13/14/15 (their public outputs, SHA preimages, and block
+// witnesses) = 258428. VERIFIED — the circuit-tool v16 binary-header
+// decode reports the hash circuit's num_inputs = 258428 (Task #24
+// Step 9); #26's smoke-prove is the final end-to-end confirmation.
+constexpr size_t kExpectedHashWitnessTotal_v12 = 258428;
 
 // Index (in the DENSE Wit array) where the hash MAC region begins.
 // update_mac_in_dense writes (kTotalMacValues + 1) native EltW at this
@@ -694,24 +706,15 @@ std::unique_ptr<Circuit<F>> build_hash_circuit() {
     nonce_bytes[i] = lc.template vinput<8>();
   }
 
-  // v11 / Task 34: invariant 7 public output — nullifier SHA target.
-  // Declared as a bit-decomposed v256 bitvec (same layout as
-  // `context_hash` at the invariant 9 target), which matches FlatSHA's
-  // big-endian-per-byte convention and avoids the byte-aligned wire
-  // shuffling `pk_bytes` needs. The Rust public-blob side stores the
-  // 32 bytes big-endian; `push_target` flips them into bit-per-wire
-  // order consistent with the circuit's `assert_message_hash`.
-  auto nullifier = lc.template vinput<256>();
-
-  // v12 (Plan 1) public outputs — invariants 14 / 12 SHA targets.
-  // Same FlatSHA bit-decomposition convention as `nullifier`. Public
-  // blob byte order is set in the v12 233-byte layout:
-  //   nullifier         at bytes [133..165)
-  //   enroll_commit     at bytes [165..197)
-  //   enroll_nullifier  at bytes [197..229)
-  // Wire-declaration order matches; Task 1.8 wires the prover-side
-  // public-input emission to honor it.
-  auto enroll_commit_target = lc.template vinput<256>();      // invariant 14
+  // v16 (passkey removal): the `nullifier` (invariant 7) and
+  // `enroll_commit` (invariant 14) v256 public outputs are DELETED —
+  // both hashed the holder_seed, which no longer exists. The sole
+  // remaining SHA-target public output is invariant 12's
+  // `enroll_nullifier`, declared as a bit-decomposed v256 bitvec
+  // (FlatSHA big-endian-per-byte convention, same as `context_hash`).
+  // The Rust public-blob side stores the 32 bytes big-endian;
+  // `push_target` flips them into bit-per-wire order consistent with
+  // the circuit's `assert_message_hash`.
   auto enroll_nullifier_target = lc.template vinput<256>();   // invariant 12
 
   // v14 (off-circuit trusted-list redesign) — the `trust_anchor_index`
@@ -732,18 +735,8 @@ std::unique_ptr<Circuit<F>> build_hash_circuit() {
   // ---- Private witness ----
   Q.private_input();
 
-  // v12 (Plan 1, 2026-04-27) — holder_seed is a 32-byte private witness
-  // re-used across invariants 7 (per-app nullifier preimage) and 14
-  // (enroll_commit preimage). Same wires, no copies — invariant 15
-  // (wire equality between the two preimages' holder_seed bytes) is
-  // enforced trivially because both invariants reference these same
-  // `holder_seed[i]` values via `vassert_eq`. Path A derives this from
-  // an EIP-712 deterministic ECDSA signature; Path B from TEE-ECDH;
-  // both are opaque to the circuit.
-  std::vector<typename LC::v8> holder_seed(kHolderSeedLen);
-  for (size_t i = 0; i < kHolderSeedLen; ++i) {
-    holder_seed[i] = lc.template vinput<8>();
-  }
+  // v16 (passkey removal): the `holder_seed[32]` private witness is
+  // DELETED — invariants 7/13/14/15 that consumed it are gone.
 
   // Invariant 9 SHA witness (context hash).
   auto context_numb = lc.template vinput<8>();
@@ -779,28 +772,9 @@ std::unique_ptr<Circuit<F>> build_hash_circuit() {
   auto json_context_offset = lc.template vinput<kSignedContentLogN>();
   auto json_declaration_offset = lc.template vinput<kSignedContentLogN>();
 
-  // v12 (Plan 1) invariant 13 — `holder_seed_commit` hex locator
-  // (and the 64-char hex window + per-char nibble witnesses + 32-byte
-  // decoded byte array). Same shape as `pk` / `nonce`: routing.shift
-  // pulls the 64-char window from `signed_content`, breq.assert_eq
-  // ties it to `holder_seed_commit_hex`, and hex_decode.assert_decodes
-  // produces `holder_seed_commit_bytes`. The 32 decoded bytes are
-  // then constrained to equal the v256 `enroll_commit_target` (the
-  // SHA output of invariant 14) — closing invariant 13's binding.
-  auto json_holder_seed_commit_offset =
-      lc.template vinput<kSignedContentLogN>();
-  std::vector<typename LC::v8> holder_seed_commit_hex(kHolderSeedCommitHexLen);
-  for (size_t i = 0; i < kHolderSeedCommitHexLen; ++i) {
-    holder_seed_commit_hex[i] = lc.template vinput<8>();
-  }
-  std::vector<typename LC::v8> hsc_nibbles(kHolderSeedCommitHexLen);
-  for (size_t i = 0; i < kHolderSeedCommitHexLen; ++i) {
-    hsc_nibbles[i] = lc.template vinput<8>();
-  }
-  std::vector<typename LC::v8> holder_seed_commit_bytes(kHolderSeedCommitBytes);
-  for (size_t i = 0; i < kHolderSeedCommitBytes; ++i) {
-    holder_seed_commit_bytes[i] = lc.template vinput<8>();
-  }
+  // v16 (passkey removal): invariant 13's `holder_seed_commit` hex
+  // locator + 64-char window + nibble witnesses + 32-byte decoded
+  // array are DELETED — the JSON no longer carries holder_seed_commit.
 
   // Invariant 2b: signed_content_numb, block witnesses, message_digest.
   auto signed_content_numb = lc.template vinput<8>();
@@ -886,54 +860,21 @@ std::unique_ptr<Circuit<F>> build_hash_circuit() {
     e2_digest_bytes[i] = lc.template vinput<8>();
   }
 
-  // v11 / Task 34: invariant 7 private witnesses.
+  // Task 34 — stable-ID extraction offsets (kept in v16: invariant 12
+  // consumes them and the dual-match range check uses both).
   //   subject_sn_offset     host-witnessed offset of the 9-byte X.520
   //                         serialNumber DER anchor within cert_tbs.
-  //                         370 for current fixtures.
   //   subject_dn_start      host-witnessed offset of the outer Subject
-  //                         DN SEQUENCE within cert_tbs. 294 for
-  //                         current fixtures. Feeds the dual-match
-  //                         range check.
-  //   nullifier_input_numb  SHA block count (= 1 since stable_id + ctx
-  //                         always fits in one 64-byte block).
-  //   nullifier_input[64]   host-padded SHA preimage
-  //                         `stable_id[16] || context_raw[..] || SHA_pad`.
-  //                         The circuit constrains bytes [0..16] to
-  //                         equal the routed stable_id window, bytes
-  //                         [16..16 + ctx_len] to equal context_in, and
-  //                         byte-length to equal 16 + ctx_len; SHA
-  //                         padding is trusted via FlatSHA's standard
-  //                         length-binding.
-  //   nullifier_input_bw[1] FlatSHA per-block intermediate witnesses.
+  //                         DN SEQUENCE within cert_tbs. Feeds the
+  //                         dual-match range check.
+  // v16 (passkey removal): invariant 7's `nullifier_input*` SHA
+  // preimage + block witnesses are DELETED with the per-app nullifier.
   auto subject_sn_offset = lc.template vinput<kCertTbsLenBits>();
   auto subject_dn_start_offset = lc.template vinput<kCertTbsLenBits>();
-  auto nullifier_input_numb = lc.template vinput<8>();
-  std::vector<typename LC::v8> nullifier_input(kNullifierShaMaxBytes);
-  for (size_t i = 0; i < kNullifierShaMaxBytes; ++i) {
-    nullifier_input[i] = lc.template vinput<8>();
-  }
-  std::vector<NullifierShaBw> nullifier_input_bw(kNullifierShaBlocks);
-  for (size_t b = 0; b < kNullifierShaBlocks; ++b) {
-    nullifier_input_bw[b].input(lc);
-  }
 
-  // v12 (Plan 1) — invariant 14 (enroll_commit) private witness:
-  //   enroll_commit_input[64]   host-padded SHA preimage
-  //                             `0x03 || holder_seed[32] || SHA_pad` (33
-  //                             bytes raw → 1 block).
-  //   enroll_commit_input_bw[1] FlatSHA per-block intermediate witnesses.
-  // The 33 bytes [0..33) are constrained byte-for-byte against constants
-  // (tag at [0]) and the shared `holder_seed` wires ([1..33)); bytes
-  // [33..64) are constrained to the SHA padding constants. Block count
-  // is fixed at 1.
-  std::vector<typename LC::v8> enroll_commit_input(kEnrollCommitShaMaxBytes);
-  for (size_t i = 0; i < kEnrollCommitShaMaxBytes; ++i) {
-    enroll_commit_input[i] = lc.template vinput<8>();
-  }
-  std::vector<EnrollCommitShaBw> enroll_commit_input_bw(kEnrollCommitShaBlocks);
-  for (size_t b = 0; b < kEnrollCommitShaBlocks; ++b) {
-    enroll_commit_input_bw[b].input(lc);
-  }
+  // v16 (passkey removal): invariant 14's `enroll_commit_input*` SHA
+  // preimage + block witnesses are DELETED with the enroll_commit
+  // output (it hashed `0x03 || holder_seed`).
 
   // v12 (Plan 1) — invariant 12 (enroll_nullifier) private witness:
   //   enroll_nullifier_input[64]    host-padded SHA preimage
@@ -992,46 +933,9 @@ std::unique_ptr<Circuit<F>> build_hash_circuit() {
   hex_decode.assert_decodes(nonce_hex.data(), nonce_bytes.data(),
                             nonce_nibbles.data(), kNonceBytes);
 
-  // v12 (Plan 1) Invariant 13 — extract `holder_seed_commit` hex from
-  // signed_content, hex-decode to 32 bytes, and bind the result to
-  // `enroll_commit_target` (the v256 SHA output of invariant 14).
-  // Soundness chain:
-  //   * routing.shift pulls 64 hex chars from signed_content[hsc_off..+64]
-  //   * breq.assert_eq ties the routed window to `holder_seed_commit_hex`
-  //   * hex_decode.assert_decodes ties hex → 32 raw bytes (3-layer
-  //     soundness: nibble bound + bit packing + 16-way char/nibble
-  //     lookup, see hex_decode.h)
-  //   * v8 ↔ v256 conversion + lc.assert_eq closes byte-equality
-  //     against the SHA output. Since invariant 14 ties enroll_commit
-  //     = SHA-256(0x03 || holder_seed) and invariant 13 ties the same
-  //     bytes to the (QTSP-signed) JSON commit, both binding holes
-  //     are sealed: any prover whose holder_seed disagrees with the
-  //     credential's holder_seed_commit fails one or the other.
-  {
-    std::vector<typename LC::v8> hsc_window(kHolderSeedCommitHexLen);
-    routing.template shift<typename LC::v8, kSignedContentLogN>(
-        json_holder_seed_commit_offset, kHolderSeedCommitHexLen,
-        hsc_window.data(), kMaxSignedContent, signed_content.data(), zz,
-        /*unroll=*/3);
-    breq.assert_eq(hsc_window.data(), holder_seed_commit_hex.data(),
-                   kHolderSeedCommitHexLen);
-
-    hex_decode.assert_decodes(holder_seed_commit_hex.data(),
-                              holder_seed_commit_bytes.data(),
-                              hsc_nibbles.data(), kHolderSeedCommitBytes);
-
-    // Bind decoded bytes to enroll_commit_target. Inverse of the
-    // FlatSHA bit-decomposition used at invariant 14's
-    // `assert_message_hash`: byte i.bits[bit_idx] sit at v256 index
-    // (31 - i)*8 + bit_idx. Same pattern used in invariant 7 to feed
-    // context_hash bytes into the nullifier preimage.
-    for (size_t i = 0; i < kHolderSeedCommitBytes; ++i) {
-      for (size_t b = 0; b < 8; ++b) {
-        lc.assert_eq(holder_seed_commit_bytes[i][b],
-                     enroll_commit_target[(31 - i) * 8 + b]);
-      }
-    }
-  }
+  // v16 (passkey removal): invariant 13 (holder_seed_commit JSON
+  // binding) is DELETED — there is no holder_seed_commit field, and
+  // no enroll_commit output to bind it to.
 
   // Invariant 6.
   auto ctx_len = context_hasher.template derive_byte_len<kContextLenBits>(
@@ -1193,7 +1097,8 @@ std::unique_ptr<Circuit<F>> build_hash_circuit() {
     spki_y_v256_mac[j] = spki_window[kSpkiYStart + be_byte_idx][bit_idx];
   }
 
-  // Task 34 / invariant 7 — stable-ID extraction (v13: variable L).
+  // Task 34 — stable-ID extraction (v13: variable L). v16: this now
+  // feeds invariant 12 (enroll_nullifier) only — invariant 7 deleted.
   //
   // Step 1: route a max-size window `9 + kStableIdMaxLen` (= 46) from
   // cert_tbs at `subject_sn_offset`. The 9-byte DER anchor + the
@@ -1263,9 +1168,9 @@ std::unique_ptr<Circuit<F>> build_hash_circuit() {
   // Step 3: dual-match range check. The identical anchor also
   // appears at the ISSUER DN's serialNumber attribute (the issuer's
   // registration code fits the same X.520 ATV shape). Without this
-  // check the prover could bind `nullifier` to the issuer's ID,
-  // trivially sharing a nullifier with every holder under this
-  // trust anchor. Enforce
+  // check the prover could bind `enroll_nullifier` to the issuer's
+  // ID, trivially sharing an enroll_nullifier with every holder under
+  // this trust anchor. Enforce
   // `subject_sn_offset > subject_dn_start_offset` on-wire: the issuer
   // DN ends BEFORE the subject DN starts (they're serialized in
   // Issuer → Validity → Subject order), so any offset ≤
@@ -1273,143 +1178,16 @@ std::unique_ptr<Circuit<F>> build_hash_circuit() {
   // TBS fields — never at the holder's stable-ID.
   lc.assert1(lc.vlt(subject_dn_start_offset, subject_sn_offset));
 
-  // v12 (Plan 1, 2026-04-27) — invariant 7 rewritten:
-  //   nullifier == SHA-256(0x01 || holder_seed[32] || context_hash[32])
-  //
-  // The preimage is FIXED-LENGTH (65 bytes raw, 128 bytes SHA-padded
-  // across 2 blocks). All bytes outside the holder_seed and
-  // context_hash regions are compile-time constants — no host-side
-  // variable-length routing, no mask, no length-binding bitvec dance.
-  // Soundness rests on three byte-equality assertions:
-  //   (a) nullifier_input[0]      == 0x01 (kDsTagPerAppNullifier)
-  //   (b) nullifier_input[1..33]  == holder_seed[0..32]    (private)
-  //   (c) nullifier_input[33..65] == context_hash[0..32]   (public)
-  // plus
-  //   (d) nullifier_input[65..128] == SHA-256 padding constants
-  //                                   (0x80 || zeros || 0x0208 BE)
-  // and finally
-  //   (e) SHA-256(nullifier_input[0..128]) == public `nullifier`.
-  //
-  // The stable_id window routing + anchor + dual-match range check
-  // above are KEPT — they're now consumed by invariant 12
-  // (enroll_nullifier) instead of invariant 7. The block count is
-  // fixed at 2 since the preimage length is fixed.
+  // v16 (passkey removal): invariant 7 (per-app nullifier) is DELETED
+  // — it hashed `0x01 || holder_seed || context_hash` to a public
+  // output that no longer exists. The stable-ID window routing,
+  // anchor assertions, dual-match range check, and ETSI prefix
+  // validation above are KEPT — they remain the soundness gate for
+  // invariant 12 (enroll_nullifier).
 
-  // (a) Domain-separation tag at byte 0.
-  {
-    typename LC::v8 ds_tag = lc.template vbit<8>(kDsTagPerAppNullifier);
-    breq.assert_eq(&nullifier_input[0], &ds_tag, 1);
-  }
-
-  // (b) holder_seed[32] at bytes 1..33. Same wires `holder_seed[i]`
-  // are re-used by invariant 14 (enroll_commit); that satisfies the
-  // invariant 15 cross-invariant wire equality automatically.
-  for (size_t i = 0; i < kHolderSeedLen; ++i) {
-    for (size_t b = 0; b < 8; ++b) {
-      lc.assert_eq(nullifier_input[1 + i][b], holder_seed[i][b]);
-    }
-  }
-
-  // (c) context_hash[32] at bytes 33..65. The public input
-  // `context_hash` is a v256 in FlatSHA bit-decomposition convention
-  // (bit j corresponds to bit (j%8) of output byte ((255 - j)/8)).
-  // For each preimage byte i (0..32), pull the 8 bits of v256 from
-  // positions [(31 - i)*8 .. (31 - i)*8 + 8). Inverse of the v8→v256
-  // construction used for `e_digest_v256_mac` (~line 1100).
-  for (size_t i = 0; i < kContextHashLen; ++i) {
-    for (size_t b = 0; b < 8; ++b) {
-      lc.assert_eq(nullifier_input[1 + kHolderSeedLen + i][b],
-                   context_hash[(31 - i) * 8 + b]);
-    }
-  }
-
-  // (d) SHA-256 Merkle–Damgård padding for a 65-byte message in 2
-  // blocks (128 bytes total). Pad layout:
-  //   byte 65       = 0x80
-  //   bytes 66..120 = 0x00
-  //   bytes 120..126 = 0x00 (high 6 bytes of the 64-bit BE length)
-  //   bytes 126..128 = 0x02 0x08 (520 = 65 * 8 bits, BE u16 in tail)
-  {
-    typename LC::v8 pad80 = lc.template vbit<8>(0x80);
-    typename LC::v8 pad00 = lc.template vbit<8>(0x00);
-    typename LC::v8 len_hi = lc.template vbit<8>(0x02);
-    typename LC::v8 len_lo = lc.template vbit<8>(0x08);
-    breq.assert_eq(&nullifier_input[65], &pad80, 1);
-    for (size_t i = 66; i < 126; ++i) {
-      breq.assert_eq(&nullifier_input[i], &pad00, 1);
-    }
-    breq.assert_eq(&nullifier_input[126], &len_hi, 1);
-    breq.assert_eq(&nullifier_input[127], &len_lo, 1);
-  }
-
-  // Bind the SHA block count to the constant 2. nullifier_input_numb
-  // is host-witnessed to avoid changing the FlatSHA call shape; the
-  // assertion forecloses the prover supplying numb=1 to elide the
-  // second block's contribution.
-  {
-    typename LC::v8 numb_const = lc.template vbit<8>(kNullifierShaBlocks);
-    breq.assert_eq(&nullifier_input_numb, &numb_const, 1);
-  }
-
-  // (e) SHA-256 over the fixed-layout 2-block preimage equals the
-  // public `nullifier` v256 output. Same FlatSHA convention as v11.
-  NullifierHash(lc).assert_message_hash(
-      nullifier_input_numb, nullifier_input.data(),
-      nullifier, nullifier_input_bw.data());
-
-  // v12 (Plan 1) — invariant 14 (enroll_commit) +
-  // invariant 15 (wire equality with invariant 7's holder_seed).
-  //   enroll_commit == SHA-256(0x03 || holder_seed[32])
-  //
-  // Preimage is 33 bytes raw, fits in 1 SHA-256 block (64 bytes
-  // padded). All bytes are constants or shared `holder_seed[i]`
-  // wires:
-  //   enroll_commit_input[0]      == 0x03 (kDsTagEnrollCommit)
-  //   enroll_commit_input[1..33)  == holder_seed[0..32)
-  //   enroll_commit_input[33..64) == SHA pad constants
-  // Reusing the same `holder_seed[i]` v8 wires as invariant 7
-  // satisfies invariant 15 (wire equality across the two preimages)
-  // by construction — no separate cross-buffer assertion needed.
-  {
-    // (a) Domain-separation tag at byte 0.
-    typename LC::v8 ds_tag = lc.template vbit<8>(kDsTagEnrollCommit);
-    breq.assert_eq(&enroll_commit_input[0], &ds_tag, 1);
-
-    // (b) holder_seed[32] at bytes 1..33 — SAME wires as invariant 7.
-    for (size_t i = 0; i < kHolderSeedLen; ++i) {
-      for (size_t b = 0; b < 8; ++b) {
-        lc.assert_eq(enroll_commit_input[1 + i][b], holder_seed[i][b]);
-      }
-    }
-
-    // (c) SHA pad for 33-byte message → 1 block. Layout:
-    //   byte 33       = 0x80
-    //   bytes 34..62  = 0x00
-    //   bytes 62..64  = 0x01 0x08 (264 = 33 * 8 bits, BE u16 in tail)
-    typename LC::v8 pad80 = lc.template vbit<8>(0x80);
-    typename LC::v8 pad00 = lc.template vbit<8>(0x00);
-    typename LC::v8 len_hi = lc.template vbit<8>(0x01);
-    typename LC::v8 len_lo = lc.template vbit<8>(0x08);
-    breq.assert_eq(&enroll_commit_input[33], &pad80, 1);
-    for (size_t i = 34; i < 62; ++i) {
-      breq.assert_eq(&enroll_commit_input[i], &pad00, 1);
-    }
-    breq.assert_eq(&enroll_commit_input[62], &len_hi, 1);
-    breq.assert_eq(&enroll_commit_input[63], &len_lo, 1);
-
-    // SHA block count is fixed at 1 — pass a constant v8 to the
-    // FlatSHA call. (Unlike invariant 7's nullifier_input_numb, we
-    // don't allocate a separate witness wire here since the block
-    // count for invariant 14 is compile-time constant.)
-    typename LC::v8 numb_const =
-        lc.template vbit<8>(kEnrollCommitShaBlocks);
-
-    // (d) SHA-256 over the padded 1-block preimage equals the public
-    // `enroll_commit_target` v256 output. Same FlatSHA convention.
-    EnrollCommitHash(lc).assert_message_hash(
-        numb_const, enroll_commit_input.data(),
-        enroll_commit_target, enroll_commit_input_bw.data());
-  }
+  // v16 (passkey removal): invariant 14 (enroll_commit) and
+  // invariant 15 (holder_seed wire equality across invariants 7 + 14)
+  // are DELETED — both existed only to bind the holder_seed.
 
   // v13 (Task #37) — invariant 12 (enroll_nullifier), variable length.
   //   enroll_nullifier == SHA-256(0x02 || stable_id[0..L] ||
@@ -1813,35 +1591,8 @@ void push_invariant10_witness(DenseFiller<F>& filler,
   push_uint(filler, json_declaration_offset, kSignedContentLogN, Fs);
 }
 
-// v12 (Plan 1, 2026-04-27) — invariant 13 witness fill:
-//   json_holder_seed_commit_offset (kSignedContentLogN bits)
-//   holder_seed_commit_hex[64] (raw lowercase hex chars)
-//   hsc_nibbles[64] (per-char nibble values, derived via `nibble_of`)
-//   holder_seed_commit_bytes[32] (decoded bytes)
-// Mirror of `push_invariant4_witness` shape (offset → hex → nibbles)
-// plus a trailing decoded-bytes block for the v12 byte-eq vs
-// `enroll_commit_target`. Caller-supplied raw bytes are derived from
-// the host's binding-JSON parse (Task 2.2 / 2.3).
-void push_invariant13_witness(
-    DenseFiller<F>& filler, uint32_t json_holder_seed_commit_offset,
-    const uint8_t holder_seed_commit_hex[kHolderSeedCommitHexLen],
-    const F& Fs) {
-  push_uint(filler, json_holder_seed_commit_offset, kSignedContentLogN, Fs);
-  for (size_t i = 0; i < kHolderSeedCommitHexLen; ++i) {
-    push_v8(filler, holder_seed_commit_hex[i], Fs);
-  }
-  for (size_t i = 0; i < kHolderSeedCommitHexLen; ++i) {
-    push_v8(filler, nibble_of(holder_seed_commit_hex[i]), Fs);
-  }
-  // Decoded bytes — pairs of nibbles per byte. The hex_decode gadget
-  // re-derives them in-circuit; we supply the same value here so the
-  // wire equality with enroll_commit_target survives.
-  for (size_t i = 0; i < kHolderSeedCommitBytes; ++i) {
-    uint8_t hi = nibble_of(holder_seed_commit_hex[2 * i]);
-    uint8_t lo = nibble_of(holder_seed_commit_hex[2 * i + 1]);
-    push_v8(filler, static_cast<uint8_t>((hi << 4) | lo), Fs);
-  }
-}
+// v16 (passkey removal): push_invariant13_witness DELETED — invariant
+// 13's holder_seed_commit witnesses no longer exist.
 
 // ========================== MAC plumbing ===================================
 
@@ -1914,10 +1665,8 @@ struct ParsedWitness {
   uint8_t nonce_hex[kNonceHexLen];
   uint32_t json_context_offset;
   uint32_t json_declaration_offset;
-  // v12 (Plan 1, 2026-04-27) — holder_seed_commit hex field locator
-  // and 64 raw hex chars. Bound to enroll_commit_target via invariant 13.
-  uint32_t json_holder_seed_commit_offset;
-  uint8_t holder_seed_commit_hex[kHolderSeedCommitHexLen];
+  // v16 (passkey removal): json_holder_seed_commit_offset +
+  // holder_seed_commit_hex removed (invariant 13 deleted).
   uint8_t message_digest[kMessageDigestLen];
   uint32_t cert_tbs_len;
   // v9: offset (absolute within cert_tbs, NOT relative to signed_content)
@@ -1955,26 +1704,18 @@ struct ParsedWitness {
   // public key from the PUBLIC blob (`ParsedPublic::issuer_pk`).
   uint32_t subject_sn_offset_in_tbs;
   uint32_t subject_dn_start_offset_in_tbs;
-  // v12 (Plan 1, 2026-04-27) — 32-byte holder secret. Path A derives
-  // it from a deterministic-ECDSA wallet signature; Path B from
-  // TEE-ECDH. Opaque to the parser; fed to invariants 7 + 14 as a
-  // private witness. Appended at the tail of the v11 layout to keep
-  // the parse additive.
-  uint8_t holder_seed[kHolderSeedLen];
+  // v16 (passkey removal): the trailing `holder_seed[32]` field is
+  // removed from the witness blob — invariants 7/13/14/15 are gone.
 };
 
 struct ParsedPublic {
   uint8_t context_hash[32];
   // v15: pk[65] removed — invariant 4 deleted, holder pk not emitted.
   uint8_t nonce[kNonceBytes];
-  // v11 (Task 34) — invariant 7 public output. v12 keeps the field
-  // shape; the preimage is rewritten in the circuit (now
-  // `0x01 || holder_seed || context_hash`).
-  uint8_t nullifier[kNullifierLen];
-  // v12 (Plan 1, 2026-04-27) — invariant 14 / invariant 12 public
-  // outputs. Layout: the v14 public blob places these between
-  // `nullifier` and `issuer_pk` at offsets [165..197) and [197..229).
-  uint8_t enroll_commit[kEnrollCommitLen];
+  // v16 (passkey removal): the `nullifier` (invariant 7) and
+  // `enroll_commit` (invariant 14) public outputs are removed — both
+  // hashed the holder_seed. Invariant 12's `enroll_nullifier` is the
+  // sole remaining SHA-target public output.
   uint8_t enroll_nullifier[kEnrollNullifierLen];
   // v14 (off-circuit trusted-list redesign) — the issuer public key
   // the cert-sig ECDSA verifies under, SEC1 uncompressed (04‖X‖Y).
@@ -2032,21 +1773,9 @@ bool parse_witness_blob(const uint8_t* blob, size_t blob_len,
     return false;
   }
 
-  // v12 (Plan 1, 2026-04-27) — holder_seed_commit hex field offset +
-  // 64 raw hex chars. Invariant 13 routes the 64-byte window from
-  // signed_content[hsc_off..+64], hex-decodes to 32 bytes, and asserts
-  // byte-equality against `enroll_commit_target` (the SHA output of
-  // invariant 14). Bound check: hsc_off + 64 must fit inside
-  // kMaxSignedContent (1024) so the routing.shift zero-fill region
-  // never gets read by the in-circuit anchor.
-  if (!read_u32(p, end, out.json_holder_seed_commit_offset)) return false;
-  if (out.json_holder_seed_commit_offset >
-      kMaxSignedContent - kHolderSeedCommitHexLen) {
-    return false;
-  }
-  if (end - p < static_cast<ptrdiff_t>(kHolderSeedCommitHexLen)) return false;
-  std::memcpy(out.holder_seed_commit_hex, p, kHolderSeedCommitHexLen);
-  p += kHolderSeedCommitHexLen;
+  // v16 (passkey removal): the holder_seed_commit hex field (u32
+  // offset + 64 hex chars) is no longer in the witness blob —
+  // invariant 13 is deleted.
 
   if (end - p < static_cast<ptrdiff_t>(kMessageDigestLen)) return false;
   std::memcpy(out.message_digest, p, kMessageDigestLen);
@@ -2216,16 +1945,8 @@ bool parse_witness_blob(const uint8_t* blob, size_t blob_len,
     }
   }
 
-  // v12 (Plan 1, 2026-04-27) — `holder_seed[32]` at the tail. Path
-  // A's deterministic-ECDSA derivation and Path B's TEE-ECDH both
-  // produce a 32-byte secret the host emits as the trailing field of
-  // the v12 witness blob. No host-side anchor check — `holder_seed`
-  // is opaque entropy; the in-circuit invariant 13 (holder_seed_commit
-  // binding to JSON) is what proves the holder used the seed for
-  // which the credential was issued.
-  if (end - p < static_cast<ptrdiff_t>(kHolderSeedLen)) return false;
-  std::memcpy(out.holder_seed, p, kHolderSeedLen);
-  p += kHolderSeedLen;
+  // v16 (passkey removal): the trailing `holder_seed[32]` field is
+  // gone from the witness blob — invariants 7/13/14/15 deleted.
 
   if (p != end) return false;
   return true;
@@ -2250,17 +1971,9 @@ bool parse_public_blob(const uint8_t* blob, size_t blob_len,
   std::memcpy(out.nonce, p, kNonceBytes);
   p += kNonceBytes;
 
-  // v11 (Task 34) — public nullifier output.
-  if (end - p < static_cast<ptrdiff_t>(kNullifierLen)) return false;
-  std::memcpy(out.nullifier, p, kNullifierLen);
-  p += kNullifierLen;
-
-  // v12 (Plan 1) — invariant 14 / 12 public outputs. Same big-endian
-  // 32-byte shape as `nullifier`. Placed at [165..197) and [197..229)
-  // of the v14 public blob, before `issuer_pk`.
-  if (end - p < static_cast<ptrdiff_t>(kEnrollCommitLen)) return false;
-  std::memcpy(out.enroll_commit, p, kEnrollCommitLen);
-  p += kEnrollCommitLen;
+  // v16 (passkey removal): the `nullifier` (invariant 7) and
+  // `enroll_commit` (invariant 14) public outputs are gone from the
+  // public blob — `enroll_nullifier` follows `nonce` directly.
   if (end - p < static_cast<ptrdiff_t>(kEnrollNullifierLen)) return false;
   std::memcpy(out.enroll_nullifier, p, kEnrollNullifierLen);
   p += kEnrollNullifierLen;
@@ -2292,19 +2005,11 @@ void fill_hash_public_inputs(DenseFiller<F>& filler, const ParsedPublic& pub,
   push_target(filler, pub.context_hash, Fs);
   // v15: push_pk_public removed — pk is no longer a hash public input.
   push_nonce_public(filler, pub.nonce, Fs);
-  // v11 (Task 34) — invariant 7 public output. v12 keeps the field
-  // shape; only the in-circuit preimage shape changed.
-  // `push_target` uses the same big-endian bit layout the circuit's
-  // `nullifier_v256_flatsha` view extracts from `nullifier_bytes[]`
-  // via `(255 - j) / 8` / `j % 8`. Safe to reuse.
-  push_target(filler, pub.nullifier, Fs);
-  // v12 (Plan 1) — invariant 14 / 12 public outputs. Order matches
-  // the public-blob byte layout ([165..197) enroll_commit,
-  // [197..229) enroll_nullifier) AND the wire-declaration order in
-  // `build_hash_circuit` (enroll_commit_target before
-  // enroll_nullifier_target). Same FlatSHA bit-decomposition
-  // convention as `nullifier`.
-  push_target(filler, pub.enroll_commit, Fs);
+  // v16 (passkey removal): the `nullifier` + `enroll_commit` public
+  // outputs are gone. `enroll_nullifier` (invariant 12) is the sole
+  // remaining SHA-target output and follows `nonce` directly; the
+  // wire-declaration order in `build_hash_circuit` matches. Same
+  // FlatSHA big-endian bit layout `push_target` produces.
   push_target(filler, pub.enroll_nullifier, Fs);
   // v14 (off-circuit trusted-list redesign): no trust-anchor index on
   // the hash side — the MAC region follows enroll_nullifier directly.
@@ -2562,14 +2267,8 @@ static P7sErrorCode p7s_prove_impl(
   push_hash_mac_placeholders(hash_filler, Fs);
 
   // Private section.
-  // v12 (Plan 1, 2026-04-27) — `holder_seed[32]` is declared FIRST in
-  // the private witness section (right after `Q.private_input()`), so
-  // it must also be the first push here. Re-used by invariants 7 + 14
-  // via shared circuit wires; supplied by host as a 32-byte tail
-  // field of the v12 witness blob.
-  for (size_t i = 0; i < kHolderSeedLen; ++i) {
-    push_v8(hash_filler, wit.holder_seed[i], Fs);
-  }
+  // v16 (passkey removal): the `holder_seed[32]` push (formerly first
+  // in the private section) is DELETED — invariants 7/13/14/15 gone.
 
   push_v8(hash_filler, ctx_sw.numb, Fs);
   push_sha_padded_bytes<kContextMaxBlocks>(hash_filler, ctx_sw, Fs);
@@ -2580,14 +2279,7 @@ static P7sErrorCode p7s_prove_impl(
   push_invariant6_witness(hash_filler, wit.json_context_offset, Fs);
   push_invariant10_witness(hash_filler, wit.json_declaration_offset, Fs);
 
-  // v12 (Plan 1) — invariant 13 witness fill. The host parser
-  // populates `wit.json_holder_seed_commit_offset` (relative to
-  // signed_content) and the 64 raw hex chars; the prover-side filler
-  // re-derives the per-char nibble values + decoded 32 bytes from the
-  // hex string.
-  push_invariant13_witness(
-      hash_filler, wit.json_holder_seed_commit_offset,
-      wit.holder_seed_commit_hex, Fs);
+  // v16 (passkey removal): invariant 13 witness fill DELETED.
   push_v8(hash_filler, sc_sw.numb, Fs);
   push_sha_block_witnesses<kSignedContentMaxBlocks>(hash_filler, sc_sw, Fs);
   for (size_t i = 0; i < kMessageDigestLen; ++i) {
@@ -2631,44 +2323,17 @@ static P7sErrorCode p7s_prove_impl(
     push_v8(hash_filler, e2_digest_be[i], Fs);
   }
 
-  // v12 (Plan 1) — invariant 7 private witness fill.
-  //   subject_sn_offset_in_tbs (v11 offset; still bound to invariant 12)
-  //   subject_dn_start_offset_in_tbs (v11 offset)
-  //   nullifier_input_numb (v8 SHA block count, == kNullifierShaBlocks == 2)
-  //   nullifier_input[128] (SHA-padded `0x01 || holder_seed[32] || context_hash[32]`)
-  //   nullifier_input_bw[2] (per-block SHA witnesses)
-  //
-  // Per spec rev 9, the per-app nullifier is now bound to the holder's
-  // wallet-resident `holder_seed` and the public `context_hash` rather
-  // than to subject_sn || raw context bytes. Preimage is exactly 65
-  // bytes (1 + 32 + 32), which spans 2 SHA-256 blocks after padding.
-  uint8_t nullifier_raw[1 + kHolderSeedLen + 32] = {};
-  nullifier_raw[0] = kDsTagPerAppNullifier;
-  std::memcpy(&nullifier_raw[1], wit.holder_seed, kHolderSeedLen);
-  std::memcpy(&nullifier_raw[1 + kHolderSeedLen], pub.context_hash, 32);
-  ShaWitness<kNullifierShaBlocks> null_sw;
-  compute_sha_witness<kNullifierShaBlocks>(nullifier_raw,
-                                           sizeof(nullifier_raw), null_sw);
-
+  // v16 (passkey removal): invariant 7's nullifier witness fill is
+  // DELETED — only the two stable-ID offsets survive (invariant 12 +
+  // the dual-match range check still consume them). Fill order matches
+  // build_hash_circuit's declaration: subject_sn_offset,
+  // subject_dn_start_offset, then invariant 12's enroll_nullifier
+  // witness.
   push_uint(hash_filler, wit.subject_sn_offset_in_tbs, kCertTbsLenBits, Fs);
   push_uint(hash_filler, wit.subject_dn_start_offset_in_tbs, kCertTbsLenBits, Fs);
-  push_v8(hash_filler, null_sw.numb, Fs);
-  push_sha_padded_bytes<kNullifierShaBlocks>(hash_filler, null_sw, Fs);
-  push_sha_block_witnesses<kNullifierShaBlocks>(hash_filler, null_sw, Fs);
 
-  // v12 (Plan 1) — invariant 14 (enroll_commit) private witness fill.
-  // Preimage = `0x03 || holder_seed[32]` (33 bytes raw → 1 SHA block).
-  // FlatSHA pads off-circuit; the in-circuit constraints (Task 1.5)
-  // assert byte-equality with the SHA pad constants and the shared
-  // `holder_seed[i]` wires.
-  uint8_t enroll_commit_raw[1 + kHolderSeedLen] = {};
-  enroll_commit_raw[0] = kDsTagEnrollCommit;
-  std::memcpy(&enroll_commit_raw[1], wit.holder_seed, kHolderSeedLen);
-  ShaWitness<kEnrollCommitShaBlocks> ec_sw;
-  compute_sha_witness<kEnrollCommitShaBlocks>(
-      enroll_commit_raw, sizeof(enroll_commit_raw), ec_sw);
-  push_sha_padded_bytes<kEnrollCommitShaBlocks>(hash_filler, ec_sw, Fs);
-  push_sha_block_witnesses<kEnrollCommitShaBlocks>(hash_filler, ec_sw, Fs);
+  // v16 (passkey removal): invariant 14's enroll_commit witness fill
+  // is DELETED (it hashed `0x03 || holder_seed`).
 
   // v13 (Task #37) — invariant 12 (enroll_nullifier) private witness
   // fill, variable length. Preimage = `0x02 || stable_id[0..L] ||

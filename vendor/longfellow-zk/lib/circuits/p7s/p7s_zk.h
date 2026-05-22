@@ -74,6 +74,23 @@ typedef enum {
 //     `holder_pk` is unaffected — it comes from the cert SPKI, not
 //     from the JSON pk.
 //
+// v16 (passkey removal — holder_seed deleted) — the QES becomes the
+// user's sole credential, so the wallet-resident `holder_seed` and
+// every circuit invariant derived from it are removed:
+//   * Invariants 7 (per-app nullifier), 13 (holder_seed_commit JSON
+//     binding), 14 (enroll_commit), and 15 (holder_seed wire equality)
+//     are DELETED. Invariant 12 (enroll_nullifier) and all CMS /
+//     certificate-chain / declaration / freshness invariants are kept.
+//   * Public blob: the `nullifier[32]` and `enroll_commit[32]` outputs
+//     are REMOVED — length 229 -> 165 bytes (4 schema | 32
+//     context_hash | 32 nonce | 32 enroll_nullifier | 65 issuer_pk).
+//   * Witness blob: the `holder_seed[32]` tail field and the
+//     `holder_seed_commit` locator (u32) + `holder_seed_commit_hex[64]`
+//     are REMOVED; the binding JSON drops to 4 fields.
+//   * Hash circuit: drops the `nullifier` + `enroll_commit` v256
+//     public inputs — npub 1290 -> 778. Schema 15 -> 16; transcript
+//     seed "p7s-15-hash" -> "p7s-16-hash".
+//
 // Witness blob v9 layout (extends v8 with signedAttrs + content sig):
 //   u32  version                                    = 9
 //   u32  context_len                                in [0, 32]
