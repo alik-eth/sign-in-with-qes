@@ -64,10 +64,12 @@ export default defineConfig({
   projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
   webServer: [
     {
-      // Build apps/web, wipe the DB, mint a fresh ES256 signing key, then
-      // start siwq-api serving that bundle.
+      // Rebuild the @siwq/prover wasm package (3a: it must carry the privacy
+      // export `p7s_prove_privacy`; `pkg/` is gitignored, so a checkout may
+      // have a stale build), build apps/web against it, wipe the DB, mint a
+      // fresh ES256 signing key, then start siwq-api serving that bundle.
       // `--release`: cold start decodes the circuit before the port opens.
-      command: `pnpm --filter @siwq/web build && rm -f ${API_DB_FILE} ${API_DB_FILE}-shm ${API_DB_FILE}-wal ${API_DB_FILE}-journal && openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out ${API_SIGNING_KEY} && cargo run -p siwq-api --release`,
+      command: `pnpm --filter @siwq/prover build && pnpm --filter @siwq/web build && rm -f ${API_DB_FILE} ${API_DB_FILE}-shm ${API_DB_FILE}-wal ${API_DB_FILE}-journal && openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out ${API_SIGNING_KEY} && cargo run -p siwq-api --release`,
       url: `${API_URL}/healthz`,
       env: {
         SIWQ_DEV: '1',
@@ -82,7 +84,9 @@ export default defineConfig({
       // but lacks the OIDC routes + SIWQ_WEB_DIST wiring, so reuse silently
       // tests the wrong binary. Always start (and own) the harness's server.
       reuseExistingServer: false,
-      timeout: 240_000,
+      // Generous — the command does a wasm-pack build + an apps/web build +
+      // a release siwq-api build before the port opens.
+      timeout: 360_000,
     },
   ],
 });

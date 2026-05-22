@@ -220,14 +220,24 @@ pub const DEV_RP_CLIENT_NAME: &str = "SIWQ Dev RP";
 
 /// The dev RP's single registered `redirect_uri` — on the IdP's own origin,
 /// so the post-proof `window.location.assign` navigation resolves cleanly
-/// (a dev-mode-only `GET /dev-rp/callback` stub answers it).
+/// (a dev-mode-only `GET /dev-rp/callback` stub answers it). Both dev RPs
+/// (regular and privacy) register this same callback.
 pub const DEV_RP_REDIRECT_URI: &str = "http://localhost:8787/dev-rp/callback";
 
-/// Idempotently seed the `SIWQ_DEV` test relying party.
+/// `client_id` of the **privacy-mode** dev RP — the 3a counterpart of
+/// [`DEV_RP_CLIENT_ID`], seeded alongside it so a browser e2e can drive a
+/// privacy-mode `/authorize` login.
+pub const DEV_RP_PRIVACY_CLIENT_ID: &str = "siwq-dev-rp-privacy";
+
+/// The privacy-mode dev RP's human-readable name.
+pub const DEV_RP_PRIVACY_CLIENT_NAME: &str = "SIWQ Dev RP (Privacy)";
+
+/// Idempotently seed the `SIWQ_DEV` test relying parties.
 ///
-/// Registers [`DEV_RP_CLIENT_ID`] as a public (PKCE-only) client —
-/// `client_secret` is `NULL` — and `approved`, so the 2a browser e2e keeps
-/// working once 2b's client-status gating is in place. `ON CONFLICT DO
+/// Registers two public (PKCE-only) clients — `client_secret` is `NULL` —
+/// both `approved`: the regular-mode [`DEV_RP_CLIENT_ID`] (so the 2a/2b
+/// browser e2e keeps working once 2b's client-status gating is in place) and
+/// the privacy-mode [`DEV_RP_PRIVACY_CLIENT_ID`] (3a). `ON CONFLICT DO
 /// NOTHING` makes it safe to run on every dev-mode startup. Strictly
 /// dev-mode only: the caller ([`crate::run`]) gates it on
 /// [`crate::config::Config::dev_mode`], and the server already refuses a
@@ -235,18 +245,31 @@ pub const DEV_RP_REDIRECT_URI: &str = "http://localhost:8787/dev-rp/callback";
 pub async fn seed_dev_relying_party(db: &SqlitePool) -> Result<(), ApiError> {
     let redirect_uris_json = serde_json::to_string(&[DEV_RP_REDIRECT_URI])
         .map_err(|e| ApiError::Internal(format!("cannot serialize redirect_uris: {e}")))?;
-    sqlx::query(
-        "INSERT INTO relying_parties
-            (client_id, client_name, redirect_uris, client_secret, created_at,
-             status, operator_email)
-         VALUES (?, ?, ?, NULL, datetime('now'), 'approved', 'dev@siwq.local')
-         ON CONFLICT(client_id) DO NOTHING",
-    )
-    .bind(DEV_RP_CLIENT_ID)
-    .bind(DEV_RP_CLIENT_NAME)
-    .bind(&redirect_uris_json)
-    .execute(db)
-    .await?;
+
+    // Both dev RPs are public, `approved`, and share the `/dev-rp/callback`
+    // stub; they differ only in verification mode.
+    for (client_id, client_name, mode) in [
+        (DEV_RP_CLIENT_ID, DEV_RP_CLIENT_NAME, ClientMode::Regular),
+        (
+            DEV_RP_PRIVACY_CLIENT_ID,
+            DEV_RP_PRIVACY_CLIENT_NAME,
+            ClientMode::Privacy,
+        ),
+    ] {
+        sqlx::query(
+            "INSERT INTO relying_parties
+                (client_id, client_name, redirect_uris, client_secret, created_at,
+                 status, operator_email, mode)
+             VALUES (?, ?, ?, NULL, datetime('now'), 'approved', 'dev@siwq.local', ?)
+             ON CONFLICT(client_id) DO NOTHING",
+        )
+        .bind(client_id)
+        .bind(client_name)
+        .bind(&redirect_uris_json)
+        .bind(mode.as_str())
+        .execute(db)
+        .await?;
+    }
     Ok(())
 }
 
@@ -319,9 +342,10 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    /// `seed_dev_relying_party` registers the deterministic dev RP as a
-    /// public (PKCE-only) client, and is idempotent — running it again on a
-    /// startup where the RP already exists is a silent no-op, not an error.
+    /// `seed_dev_relying_party` registers the deterministic dev RPs — a
+    /// regular-mode and a privacy-mode public (PKCE-only) client — and is
+    /// idempotent: running it again on a startup where the RPs already exist
+    /// is a silent no-op, not an error.
     #[tokio::test]
     async fn seed_dev_relying_party_is_idempotent_and_public() {
         let (db, path) = temp_db().await;
@@ -345,6 +369,11 @@ mod tests {
             rp.is_approved(),
             "the dev RP is seeded approved so the 2a browser e2e survives 2b gating"
         );
+        assert_eq!(
+            rp.mode,
+            ClientMode::Regular,
+            "the regular dev RP is regular-mode"
+        );
         assert!(
             rp.allows_redirect(DEV_RP_REDIRECT_URI),
             "the seeded redirect_uri must be on the allowlist"
@@ -353,6 +382,27 @@ mod tests {
             !rp.allows_redirect("https://evil.example/callback"),
             "the allowlist must stay exact-match"
         );
+
+        // 3a: the privacy-mode dev RP is seeded alongside the regular one.
+        let privacy = get_client(&db, DEV_RP_PRIVACY_CLIENT_ID)
+            .await
+            .unwrap()
+            .expect("the privacy dev RP is registered");
+        assert_eq!(privacy.client_name, DEV_RP_PRIVACY_CLIENT_NAME);
+        assert_eq!(
+            privacy.mode,
+            ClientMode::Privacy,
+            "the privacy dev RP is privacy-mode"
+        );
+        assert!(
+            privacy.is_approved(),
+            "the privacy dev RP is seeded approved"
+        );
+        assert_eq!(
+            privacy.client_secret, None,
+            "the privacy dev RP is a public PKCE client — no secret"
+        );
+        assert!(privacy.allows_redirect(DEV_RP_REDIRECT_URI));
 
         drop(db);
         let _ = std::fs::remove_file(&path);

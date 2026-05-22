@@ -4,23 +4,25 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /**
- * 2a/2b browser e2e: the full OIDC `/authorize` flow, including consent.
+ * 2a/2b/3a browser e2e: the full OIDC `/authorize` flow — regular and privacy
+ * modes, including consent.
  *
  * Drives a real browser end to end against the IdP-served `apps/web` bundle:
  *
  *   GET /authorize?client_id=… → siwq-api serves the apps/web bundle →
  *   the app reads the #siwq-oidc-context island, renders "Sign in to ‹RP›" →
- *   v16 prove (Web Worker) → POST /authorize/verify → [first login: the
- *   consent screen → POST /authorize/consent] → 200 { redirect_to } →
- *   window.location.assign → the browser lands at the RP's redirect_uri.
+ *   prove (Web Worker — v16 for regular, schema-17 for privacy) →
+ *   POST /authorize/verify → [consent screen → POST /authorize/consent] →
+ *   200 { redirect_to } → window.location.assign → the browser lands at the
+ *   RP's redirect_uri with a `code`.
  *
  * This is the browser-level coverage an api test (`oidc_flow.rs`) cannot give:
- * the served-bundle wiring, the `#siwq-oidc-context` island contract, COOP/COEP
- * isolation, the fetch-`200 {redirect_to}`-then-navigate mechanism (the class
- * of the Gap-2 fetch/302 bug), and the 2b first-time-then-remembered consent
- * screen.
+ * the served-bundle wiring, the `#siwq-oidc-context` island contract (incl. the
+ * 3a `mode` field), COOP/COEP isolation, the fetch-`200 {redirect_to}`-then-
+ * navigate mechanism (the class of the Gap-2 fetch/302 bug), the 2b consent
+ * screen, and the 3a privacy-mode prover branch.
  *
- * Tasks #45 (the `/authorize` flow) + #56 (the consent screen).
+ * Tasks #45 (the `/authorize` flow) + #56 (consent) + #64 (privacy mode).
  * Run command + env: see `e2e/README.md`.
  */
 
@@ -37,11 +39,23 @@ const DEV_RP = {
 } as const;
 
 /**
- * PKCE — the RFC 7636 Appendix B known-answer challenge. #45 stops at the
- * `code` redirect (no `/token` exchange), so only a well-formed challenge is
- * needed; its verifier is `dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk`.
+ * The privacy-mode dev RP (3a) — auto-seeded by `SIWQ_DEV` alongside the
+ * regular dev RP, sharing the same `/dev-rp/callback` stub. Its `/authorize`
+ * island carries `mode: "privacy"`, so apps/web runs the schema-17 prover.
+ */
+const DEV_RP_PRIVACY = {
+  clientId: 'siwq-dev-rp-privacy',
+  clientName: 'SIWQ Dev RP (Privacy)',
+  redirectUri: 'http://localhost:8787/dev-rp/callback',
+} as const;
+
+/**
+ * PKCE — the RFC 7636 Appendix B known-answer pair. The privacy test runs the
+ * full `/token` exchange, so it needs the matching verifier alongside the
+ * challenge.
  */
 const PKCE_CHALLENGE = 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM';
+const PKCE_VERIFIER = 'dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk';
 
 /* ── FIXTURE SET ─────────────────────────────────────────────────────────── */
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -60,11 +74,14 @@ const FIXTURE = {
 /** A real Longfellow prove is ~16 s; the flow adds round trips. Be generous. */
 const FLOW_TIMEOUT = 150_000;
 
-/** Build the `GET /authorize` URL for the dev RP. */
-function authorizeUrl(state: string, nonce: string): string {
+/** A dev relying party — the `{clientId, redirectUri}` an `/authorize` URL needs. */
+type DevRp = { clientId: string; redirectUri: string };
+
+/** Build the `GET /authorize` URL for `rp`. */
+function authorizeUrl(rp: DevRp, state: string, nonce: string): string {
   const p = new URLSearchParams({
-    client_id: DEV_RP.clientId,
-    redirect_uri: DEV_RP.redirectUri,
+    client_id: rp.clientId,
+    redirect_uri: rp.redirectUri,
     response_type: 'code',
     scope: 'openid',
     state,
@@ -100,9 +117,73 @@ async function startSignIn(
   return binding;
 }
 
+/** Decode (without verifying) a JWT's payload claims. */
+function decodeJwtClaims(jwt: string): Record<string, unknown> {
+  const payload = jwt.split('.')[1] ?? '';
+  return JSON.parse(
+    Buffer.from(payload, 'base64url').toString('utf8'),
+  ) as Record<string, unknown>;
+}
+
+/**
+ * Drive one full privacy-mode browser login through the privacy dev RP and
+ * return the authorization `code` from the RP callback.
+ *
+ * Privacy mode resolves no account, so consent can never be remembered — the
+ * consent screen shows on *every* login; this always clicks Allow.
+ */
+async function runPrivacyLogin(
+  page: Page,
+  state: string,
+  nonce: string,
+): Promise<string> {
+  await page.goto(authorizeUrl(DEV_RP_PRIVACY, state, nonce));
+  await expect(
+    page.getByRole('heading', { name: /Sign in to SIWQ Dev RP \(Privacy\)/ }),
+  ).toBeVisible();
+
+  await startSignIn(page, FIXTURE.trustedP7s);
+
+  await expect(
+    page.getByRole('heading', { name: /Allow .* to sign you in/ }),
+    'privacy mode shows the consent screen on every login',
+  ).toBeVisible();
+  await page.getByRole('button', { name: 'Allow' }).click();
+
+  await page.waitForURL(/\/dev-rp\/callback\?/, { timeout: FLOW_TIMEOUT });
+  const landed = new URL(page.url());
+  expect(landed.origin + landed.pathname).toBe(DEV_RP_PRIVACY.redirectUri);
+  expect(landed.searchParams.get('state')).toBe(state);
+  const code = landed.searchParams.get('code');
+  expect(code, 'a privacy login delivers an authorization code').toMatch(/.+/);
+  return code as string;
+}
+
+/**
+ * Redeem an authorization `code` at `/token` (PKCE) for the privacy dev RP,
+ * and return the decoded ID-token claims.
+ */
+async function tokenClaims(
+  page: Page,
+  code: string,
+): Promise<Record<string, unknown>> {
+  const res = await page.request.post('/token', {
+    form: {
+      grant_type: 'authorization_code',
+      code,
+      client_id: DEV_RP_PRIVACY.clientId,
+      code_verifier: PKCE_VERIFIER,
+    },
+  });
+  expect(res.status(), '/token redeems the authorization code').toBe(200);
+  const body = (await res.json()) as { id_token?: string };
+  expect(body.id_token, '/token returns an ID token').toBeTruthy();
+  return decodeJwtClaims(body.id_token as string);
+}
+
 /* ── tests ───────────────────────────────────────────────────────────────── */
 
-test.describe('2a — OIDC /authorize browser flow', () => {
+test.describe('OIDC /authorize browser flow', () => {
   /**
    * Mock-free by construction. A stray Playwright `route` mock would silently
    * fake every verdict; Playwright exposes no API to enumerate routes, so the
@@ -116,7 +197,7 @@ test.describe('2a — OIDC /authorize browser flow', () => {
   test('first login → /authorize → prove → consent → Allow → code redirect', async ({
     page,
   }) => {
-    await page.goto(authorizeUrl('rp-state-xyz', 'oidc-nonce-abc'));
+    await page.goto(authorizeUrl(DEV_RP, 'rp-state-xyz', 'oidc-nonce-abc'));
 
     // The IdP served the apps/web bundle and the app read the OIDC context
     // island — "Sign in to ‹client_name›" proves the island round-tripped.
@@ -199,7 +280,7 @@ test.describe('2a — OIDC /authorize browser flow', () => {
     // Runs after the first-login test against the same harness DB: the
     // `consents` row that test recorded means this login skips the screen.
     // (The harness is serial — `workers: 1`, `fullyParallel: false`.)
-    await page.goto(authorizeUrl('rp-state-return', 'oidc-nonce-return'));
+    await page.goto(authorizeUrl(DEV_RP, 'rp-state-return', 'oidc-nonce-return'));
     await expect(
       page.getByRole('heading', { name: /Sign in to SIWQ Dev RP/ }),
     ).toBeVisible();
@@ -235,7 +316,7 @@ test.describe('2a — OIDC /authorize browser flow', () => {
   test('untrusted issuer → access_denied redirect to the RP', async ({
     page,
   }) => {
-    await page.goto(authorizeUrl('rp-state-denied', 'oidc-nonce-2'));
+    await page.goto(authorizeUrl(DEV_RP, 'rp-state-denied', 'oidc-nonce-2'));
     await expect(
       page.getByRole('heading', { name: /Sign in to SIWQ Dev RP/ }),
     ).toBeVisible();
@@ -260,5 +341,43 @@ test.describe('2a — OIDC /authorize browser flow', () => {
       landed.searchParams.get('code'),
       'no code is delivered on a denied authorization',
     ).toBeNull();
+  });
+
+  test('privacy mode → personhood login → acr=eidas-qes-personhood, fresh sub per login', async ({
+    page,
+  }) => {
+    // A privacy-mode login: apps/web reads `mode: "privacy"` from the island
+    // and runs the schema-17 prover; the IdP verifies against the privacy
+    // circuit, resolves no account, and mints a per-login random `sub`.
+
+    // ── login 1 ──────────────────────────────────────────────────────────
+    const code1 = await runPrivacyLogin(
+      page,
+      'rp-state-priv-1',
+      'oidc-nonce-priv-1',
+    );
+    const claims1 = await tokenClaims(page, code1);
+    expect(
+      claims1.acr,
+      'privacy mode → the ID token asserts personhood, not identity',
+    ).toBe('eidas-qes-personhood');
+    expect(typeof claims1.sub, 'the ID token carries a subject').toBe('string');
+
+    // ── login 2 — a second privacy login by the same QES holder ──────────
+    const code2 = await runPrivacyLogin(
+      page,
+      'rp-state-priv-2',
+      'oidc-nonce-priv-2',
+    );
+    const claims2 = await tokenClaims(page, code2);
+    expect(claims2.acr).toBe('eidas-qes-personhood');
+
+    // The defining privacy property: no account, no pairwise pseudonym — each
+    // login mints a fresh random `sub`, so the RP cannot link the two visits
+    // or recognise a returning user.
+    expect(
+      claims2.sub,
+      'two privacy logins by the same holder yield two different subjects',
+    ).not.toBe(claims1.sub);
   });
 });
