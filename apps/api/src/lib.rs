@@ -1,13 +1,14 @@
-//! Sign in with QES — verification backend.
+//! Sign in with QES — OpenID Connect provider.
 //!
-//! A native Rust service that:
+//! A native Rust service that turns a Qualified Electronic Signature into an
+//! OIDC login:
 //!   1. issues authentication challenges (freshness `nonce` + `context`
 //!      the browser binds into the QES-signed payload),
 //!   2. verifies the client-side Longfellow ZK proof in-process via the
 //!      verifier-only `longfellow` crate,
-//!   3. maintains the enrollment registry — `enroll_nullifier` → account,
-//!      enforcing "1 human = 1 account" Sybil resistance,
-//!   4. issues a session on success.
+//!   3. resolves the human to a peppered account key and a per-relying-party
+//!      pairwise pseudonym, enforcing "1 human = 1 account" Sybil resistance,
+//!   4. issues ES256 ID tokens via the OAuth 2.0 authorization-code flow.
 //!
 //! The server never receives the raw QES — only the proof and its public
 //! outputs (`nonce`, `enroll_nullifier`, `issuer_pk`, ...).
@@ -22,7 +23,6 @@ pub mod handlers;
 pub mod oidc;
 pub mod pairwise;
 pub mod public_blob;
-pub mod registry;
 pub mod state;
 pub mod trust;
 pub mod util;
@@ -40,7 +40,7 @@ pub use state::AppState;
 pub async fn run() -> anyhow::Result<()> {
     util::init_tracing();
 
-    let config = config::Config::from_env();
+    let config = Arc::new(config::Config::from_env());
 
     if config.dev_mode {
         tracing::warn!("==================== SIWQ_DEV ENABLED ====================");
@@ -78,16 +78,41 @@ pub async fn run() -> anyhow::Result<()> {
     let db = db::connect(&config.database_url).await?;
     tracing::info!("siwq-api: database ready ({})", config.database_url);
 
+    // The OIDC provider cannot run without a signing key and an
+    // account-keying pepper — both are mandatory now that every route is
+    // part of the OpenID Connect surface.
+    let signing_key_path = config.oidc_signing_key.as_deref().ok_or_else(|| {
+        anyhow!("SIWQ_OIDC_SIGNING_KEY must be set — it signs the OIDC ID tokens")
+    })?;
+    if config.oidc_pepper.is_none() {
+        anyhow::bail!("SIWQ_OIDC_PEPPER must be set — it keys OIDC account resolution");
+    }
+    let oidc_keys = oidc::jwt::OidcKeys::from_pem_file(signing_key_path, &config.oidc_issuer)
+        .context("loading the OIDC signing key")?;
+    tracing::info!("siwq-api: OIDC signing key ready (kid {})", oidc_keys.kid());
+
     let bind_addr = config.bind_addr.clone();
     let state = AppState {
         verifier: Arc::new(verifier),
         trusted_list: Arc::new(trusted_list),
         db,
-        config: Arc::new(config),
+        config: Arc::clone(&config),
+    };
+    let oidc_state = oidc::OidcState {
+        app: state,
+        keys: Arc::new(oidc_keys),
     };
 
-    let app = build_router(state);
+    let app = build_app(oidc_state);
     serve(&bind_addr, app).await
+}
+
+/// Assemble the full application router: the non-OIDC routes
+/// ([`build_router`]) merged with the OpenID Connect surface
+/// ([`oidc::router`]) — discovery, JWKS, `/authorize`, `/token`, `/userinfo`.
+pub fn build_app(oidc_state: oidc::OidcState) -> axum::Router {
+    let app_state = oidc_state.app.clone();
+    build_router(app_state).merge(oidc::router(oidc_state))
 }
 
 /// Resolve a configured `host:port` into the socket address(es) to bind.

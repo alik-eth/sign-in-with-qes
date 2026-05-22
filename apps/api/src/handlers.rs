@@ -1,29 +1,29 @@
-//! HTTP routing and request handlers.
+//! HTTP routing and request handlers for the non-OIDC surface.
 //!
-//! ## API contract
+//! ## Routes
 //!
 //! - `POST /auth/challenge` → `{ challenge_id, nonce, context, expires_at }`
-//! - `GET  /session` → current session (Bearer token or cookie)
-//! - `POST /auth/logout` → end session
-//! - `GET  /healthz` → liveness
+//!   — the QES freshness challenge the `/authorize` login page binds into a
+//!   proof.
+//! - `GET  /healthz` → liveness.
 //!
-//! The pre-2a `POST /auth/verify` is superseded by the OIDC `/authorize`
-//! proof-submission flow — see [`crate::oidc`]. The session routes here are
-//! residual and retire when the OIDC router is mounted (2a Task 9).
+//! The OpenID Connect surface — `/authorize`, `/token`, `/userinfo`,
+//! discovery, JWKS — lives in [`crate::oidc`] and is merged into the full
+//! application router by [`crate::build_app`].
 
 use axum::extract::State;
-use axum::http::{header, HeaderMap, HeaderValue, Method};
+use axum::http::{header, HeaderValue, Method};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Serialize;
 use serde_json::json;
 use tower_http::cors::CorsLayer;
 
-use crate::error::{ApiError, ApiResult};
+use crate::error::ApiResult;
 use crate::state::AppState;
-use crate::{challenges, registry, util};
+use crate::{challenges, util};
 
-/// Build the application router.
+/// Build the non-OIDC application router (`/healthz`, `/auth/challenge`).
 pub fn build_router(state: AppState) -> Router {
     let cors = CorsLayer::new()
         .allow_origin(
@@ -37,8 +37,6 @@ pub fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
         .route("/auth/challenge", post(post_challenge))
-        .route("/session", get(get_session))
-        .route("/auth/logout", post(post_logout))
         .layer(cors)
         .with_state(state)
 }
@@ -104,75 +102,4 @@ async fn post_challenge(State(st): State<AppState>) -> ApiResult<Json<ChallengeR
         context: c.context,
         expires_at: c.expires_at,
     }))
-}
-
-// ---------------------------------------------------------------------------
-// GET /session
-// ---------------------------------------------------------------------------
-
-#[derive(Serialize)]
-struct SessionResponse {
-    account_id: String,
-    created_at: i64,
-    expires_at: i64,
-}
-
-async fn get_session(
-    State(st): State<AppState>,
-    headers: HeaderMap,
-) -> ApiResult<Json<SessionResponse>> {
-    let token = extract_token(&headers)
-        .ok_or_else(|| ApiError::Unauthorized("missing session token".into()))?;
-    let s = registry::lookup_session(&st.db, &token)
-        .await?
-        .ok_or_else(|| ApiError::Unauthorized("invalid or expired session".into()))?;
-    Ok(Json(SessionResponse {
-        account_id: s.account_id,
-        created_at: s.created_at,
-        expires_at: s.expires_at,
-    }))
-}
-
-// ---------------------------------------------------------------------------
-// POST /auth/logout
-// ---------------------------------------------------------------------------
-
-async fn post_logout(
-    State(st): State<AppState>,
-    headers: HeaderMap,
-) -> ApiResult<Json<serde_json::Value>> {
-    if let Some(token) = extract_token(&headers) {
-        registry::delete_session(&st.db, &token).await?;
-    }
-    Ok(Json(json!({ "status": "ok" })))
-}
-
-// ---------------------------------------------------------------------------
-// helpers
-// ---------------------------------------------------------------------------
-
-/// Extract a session token from an `Authorization: Bearer` header, falling
-/// back to the `siwq_session` cookie.
-fn extract_token(headers: &HeaderMap) -> Option<String> {
-    if let Some(auth) = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-    {
-        if let Some(rest) = auth.strip_prefix("Bearer ") {
-            let token = rest.trim();
-            if !token.is_empty() {
-                return Some(token.to_string());
-            }
-        }
-    }
-    if let Some(cookie) = headers.get(header::COOKIE).and_then(|v| v.to_str().ok()) {
-        for part in cookie.split(';') {
-            if let Some(value) = part.trim().strip_prefix("siwq_session=") {
-                if !value.is_empty() {
-                    return Some(value.to_string());
-                }
-            }
-        }
-    }
-    None
 }
