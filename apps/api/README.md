@@ -15,7 +15,7 @@ pairwise `sub` and a QES assurance claim, never identity.
 The Longfellow verifier is called **in-process**: `apps/api` links the
 `longfellow` crate verifier-only (`features = ["verifier", "std"]`, no
 `prover`). The committed circuit asset
-(`crates/longfellow/circuits/p7s_circuit_v12.bin.zst`) is decompressed and
+(`crates/longfellow/circuits/p7s_circuit.bin.zst`) is decompressed and
 decoded **once** at startup; each request is a cheap `&self` verify call
 run on a blocking thread pool. No WASM bridge, no subprocess, no FFI.
 

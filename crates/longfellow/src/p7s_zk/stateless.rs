@@ -4,7 +4,7 @@
 //! Phase 1 consumers used (via `longfellow_sys::p7s::*`). Both wrappers
 //! lazy-init a process-wide `P7sZkProver` / `P7sZkVerifier` from the
 //! committed circuit asset at
-//! [`crate::circuit_data::P7S_CIRCUIT_V12_ZST`], so callers don't have
+//! [`crate::circuit_data::P7S_CIRCUIT_ZST`], so callers don't have
 //! to thread circuit bytes / Ligero parameters through their own state.
 //!
 //! Phase 2 consumer-redirect crates (#78-#82) call these instead of the
@@ -13,7 +13,7 @@
 use crate::{
     Codec,
     circuit::Circuit,
-    circuit_data::p7s_circuit_v12_decompressed,
+    circuit_data::p7s_circuit_decompressed,
     fields::{CodecFieldElement, field2_128::Field2_128, fieldp256::FieldP256},
     io::Cursor,
     p7s_zk::{
@@ -31,7 +31,7 @@ fn prover() -> Result<&'static P7sZkProver, anyhow::Error> {
     if let Some(p) = CACHE.get() {
         return Ok(p);
     }
-    let circuit_bytes = p7s_circuit_v12_decompressed();
+    let circuit_bytes = p7s_circuit_decompressed();
     let (hash_params, sig_params) = derive_default_params(circuit_bytes)?;
     let prover = P7sZkProver::new(circuit_bytes, hash_params, sig_params)
         .context("p7s prove_v12: P7sZkProver::new failed")?;
@@ -44,7 +44,7 @@ fn verifier() -> Result<&'static P7sZkVerifier, anyhow::Error> {
     if let Some(v) = CACHE.get() {
         return Ok(v);
     }
-    let circuit_bytes = p7s_circuit_v12_decompressed();
+    let circuit_bytes = p7s_circuit_decompressed();
     let (hash_params, sig_params) = derive_default_params(circuit_bytes)?;
     let verifier = P7sZkVerifier::new(circuit_bytes, hash_params, sig_params)
         .context("p7s verify_v12: P7sZkVerifier::new failed")?;
@@ -93,7 +93,7 @@ fn derive_default_params(
 /// `longfellow_sys::p7s::prove(witness_blob, public_blob) -> P7sProof`.
 ///
 /// Loads (cached) circuit bytes from
-/// [`crate::circuit_data::P7S_CIRCUIT_V12_ZST`]. First call pays the
+/// [`crate::circuit_data::P7S_CIRCUIT_ZST`]. First call pays the
 /// zstd decode + circuit decode + Ligero parameter derivation
 /// (~few-hundred-ms total cold start); subsequent calls reuse the cache.
 pub fn prove_v12(

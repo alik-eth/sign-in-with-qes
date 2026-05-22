@@ -3,11 +3,10 @@
 //! Single source of truth for the p7s circuit binary across all
 //! consumers. The bytes were captured by the C++ vendor's
 //! `p7s_dump_circuits` extern-C entry (Task #95 work-item 0); the
-//! committed file is `crates/longfellow/circuits/p7s_circuit_v12.bin.zst`
-//! (405 KB compressed, raw sha256 `06fa9227...a119`). As of v15
-//! (combined schema migration — declaration-phrase swap + holder `pk`
-//! removal) the asset is the v15 circuit; the `_v12` filename/symbol
-//! names are retained to avoid churn across consumers.
+//! committed file is `crates/longfellow/circuits/p7s_circuit.bin.zst`.
+//! As of v16 (the passkey / `holder_seed` removal) it holds the v16
+//! p7s circuit; its filename and symbols carry no version suffix —
+//! the schema version is tracked in-band, not in the asset name.
 //!
 //! Phase 2 redirects (#78-#82) consume this asset instead of relying on
 //! `longfellow-sys`'s C++ static-data lookup. Phase 3 deletes the FFI
@@ -33,14 +32,14 @@ fn zstd_decode(compressed: &[u8]) -> Vec<u8> {
     decompressed
 }
 
-/// Raw zstd-compressed bytes of the v12 p7s circuit binary.
+/// Raw zstd-compressed bytes of the p7s circuit binary.
 ///
 /// Layout: `Circuit::<Field2_128>` + `Circuit::<FieldP256>` back-to-back,
 /// per `crates/longfellow/src/p7s_zk/prover.rs::P7sZkProver::new`.
-pub static P7S_CIRCUIT_V12_ZST: &[u8] =
-    include_bytes!("../circuits/p7s_circuit_v12.bin.zst");
+pub static P7S_CIRCUIT_ZST: &[u8] =
+    include_bytes!("../circuits/p7s_circuit.bin.zst");
 
-/// Decompress and cache the v12 p7s circuit bytes.
+/// Decompress and cache the p7s circuit bytes.
 ///
 /// First call pays the zstd decode (~1-5 ms typical); subsequent calls
 /// return the cached `Vec<u8>` reference. Cached for the process
@@ -50,27 +49,27 @@ pub static P7S_CIRCUIT_V12_ZST: &[u8] =
 /// Verifier-only consumers carry their own decompression path or
 /// receive raw bytes from the host.
 #[cfg(feature = "prover")]
-pub fn p7s_circuit_v12_decompressed() -> &'static [u8] {
+pub fn p7s_circuit_decompressed() -> &'static [u8] {
     use std::sync::OnceLock;
     static CACHE: OnceLock<Vec<u8>> = OnceLock::new();
     CACHE
-        .get_or_init(|| zstd_decode(P7S_CIRCUIT_V12_ZST))
+        .get_or_init(|| zstd_decode(P7S_CIRCUIT_ZST))
         .as_slice()
 }
 
-/// Raw zstd-compressed bytes of the v12 mdoc circuit binary.
+/// Raw zstd-compressed bytes of the mdoc circuit binary.
 ///
 /// Layout: `Circuit::<FieldP256>` (signature) + `Circuit::<Field2_128>`
 /// (hash) back-to-back, as serialized by the C++ vendor's
 /// `generate_circuit` and decoded by
 /// [`crate::mdoc_zk::common_initialization`] (Task #3 item 2). The
-/// committed file is `crates/longfellow/circuits/mdoc_circuit_v12.bin.zst`
+/// committed file is `crates/longfellow/circuits/mdoc_circuit.bin.zst`
 /// (349 KB compressed, 118 MB raw, raw sha256 `568cf594...6dd4`); the v12
 /// hash circuit has `npub = 2296` (696 ISRG baseline + 1600 v12 wires).
-pub static MDOC_CIRCUIT_V12_ZST: &[u8] =
-    include_bytes!("../circuits/mdoc_circuit_v12.bin.zst");
+pub static MDOC_CIRCUIT_ZST: &[u8] =
+    include_bytes!("../circuits/mdoc_circuit.bin.zst");
 
-/// Decompress and cache the v12 mdoc circuit bytes.
+/// Decompress and cache the mdoc circuit bytes.
 ///
 /// First call pays the zstd decode; subsequent calls return the cached
 /// `Vec<u8>` reference. Cached for the process lifetime via `OnceLock`.
@@ -80,10 +79,10 @@ pub static MDOC_CIRCUIT_V12_ZST: &[u8] =
 /// receive the raw decompressed bytes from the host (the SP1 wrapper) and
 /// pass them straight to [`crate::mdoc_zk::verify_v12_with_circuit`].
 #[cfg(feature = "prover")]
-pub fn mdoc_circuit_v12_decompressed() -> &'static [u8] {
+pub fn mdoc_circuit_decompressed() -> &'static [u8] {
     use std::sync::OnceLock;
     static CACHE: OnceLock<Vec<u8>> = OnceLock::new();
     CACHE
-        .get_or_init(|| zstd_decode(MDOC_CIRCUIT_V12_ZST))
+        .get_or_init(|| zstd_decode(MDOC_CIRCUIT_ZST))
         .as_slice()
 }

@@ -2,7 +2,7 @@
 //!
 //! The p7s ZK circuit is authored in C++ under `vendor/longfellow-zk`;
 //! the pure-Rust prover/verifier consume a pre-compiled binary asset,
-//! `crates/longfellow/circuits/p7s_circuit_v12.bin.zst`. This tool drives
+//! `crates/longfellow/circuits/p7s_circuit.bin.zst`. This tool drives
 //! the vendored C++ `p7s_dump_circuits` entry over FFI, concatenates the
 //! hash + signature circuits in decode order, runs a reload + prove/verify
 //! smoke test, then zstd-compresses and writes the asset.
@@ -32,7 +32,7 @@ const ZSTD_LEVEL: i32 = 19;
 /// Path of the committed circuit asset, relative to this crate.
 fn committed_asset_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../longfellow/circuits/p7s_circuit_v12.bin.zst")
+        .join("../longfellow/circuits/p7s_circuit.bin.zst")
 }
 
 fn print_usage() {
@@ -45,7 +45,7 @@ fn print_usage() {
          OPTIONS:\n    \
              --out <FILE>   Write the regenerated .bin.zst to FILE.\n    \
              --in-place     Overwrite the committed asset\n                   \
-             (crates/longfellow/circuits/p7s_circuit_v12.bin.zst).\n    \
+             (crates/longfellow/circuits/p7s_circuit.bin.zst).\n    \
              --verify       Run the reload + prove/verify smoke test\n                   \
              (default on; requires the `smoke-test` feature).\n    \
              --no-verify    Skip the smoke test (faster, but the\n                   \

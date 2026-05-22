@@ -25,14 +25,14 @@ use longfellow::{
     },
 };
 
-use longfellow::circuit_data::P7S_CIRCUIT_V12_ZST;
+use longfellow::circuit_data::P7S_CIRCUIT_ZST;
 const WITNESS_BLOB: &[u8] =
     include_bytes!("fixtures/p7s/blobs/testanchor_a_witness.bin");
 const PUBLIC_BLOB: &[u8] =
     include_bytes!("fixtures/p7s/blobs/testanchor_a_public.bin");
 
 fn load_circuit_bytes() -> Vec<u8> {
-    zstd::decode_all(P7S_CIRCUIT_V12_ZST).expect("zstd decode of p7s circuit fixture")
+    zstd::decode_all(P7S_CIRCUIT_ZST).expect("zstd decode of p7s circuit fixture")
 }
 
 /// Construct prover + verifier from the same `circuit_bytes` and Rust-internal
@@ -119,7 +119,7 @@ fn p7s_v12_round_trip_fixture_files_exist() {
     // Cheap sanity that fixture pieces are present and non-empty.
     assert!(!WITNESS_BLOB.is_empty(), "witness fixture present");
     assert!(!PUBLIC_BLOB.is_empty(), "public fixture present");
-    assert!(!P7S_CIRCUIT_V12_ZST.is_empty(), "circuit fixture present");
+    assert!(!P7S_CIRCUIT_ZST.is_empty(), "circuit fixture present");
     let parsed = parse_public_blob(PUBLIC_BLOB).expect("public blob parses");
     assert_eq!(parsed.issuer_pk[0], 0x04, "issuer_pk SEC1 tag");
 }

@@ -264,7 +264,7 @@ pub fn verify_v12_with_circuit(
 }
 
 /// Stateless v12 mdoc verify against the process-baked v12 circuit
-/// fixture ([`crate::circuit_data::MDOC_CIRCUIT_V12_ZST`]).
+/// fixture ([`crate::circuit_data::MDOC_CIRCUIT_ZST`]).
 ///
 /// Convenience wrapper for `prover`-feature consumers (it owns the zstd
 /// decompression). Verifier-only builds receive raw circuit bytes from
@@ -277,7 +277,7 @@ pub fn verify_v12(
     session_transcript: &[u8],
     proof_bytes: &[u8],
 ) -> Result<MdocV12PublicOutputs, anyhow::Error> {
-    let circuit_bytes = crate::circuit_data::mdoc_circuit_v12_decompressed();
+    let circuit_bytes = crate::circuit_data::mdoc_circuit_decompressed();
     verify_v12_with_circuit(
         circuit_bytes,
         num_attributes,

@@ -11,7 +11,7 @@
 //!
 //! The source `.qkb.p7s` fixture is v16-ready (2-cert: signer +
 //! issuer/root, 4-field binding JSON) and the embedded circuit is the
-//! regenerated v16 build (`p7s_circuit_v12.bin.zst`, 778/1155 wires),
+//! regenerated v16 build (`p7s_circuit.bin.zst`, 778/1155 wires),
 //! so the whole KAT runs green: the golden blobs are regenerated from
 //! `to_v16_blobs` — now the source of truth, see
 //! `regenerate_golden_blobs` — the byte-for-byte + parser-round-trip

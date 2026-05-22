@@ -30,7 +30,7 @@ fn main() {
     use longfellow::{
         Codec,
         circuit::Circuit,
-        circuit_data::p7s_circuit_v12_decompressed,
+        circuit_data::p7s_circuit_decompressed,
         fields::{CodecFieldElement, field2_128::Field2_128, fieldp256::FieldP256},
         io::Cursor,
         p7s_zk::{P7S_NREQ, P7S_RATE_INV, P7sZkProver, default_ligero_params_for_circuit},
@@ -47,7 +47,7 @@ fn main() {
     let m_start = mem();
 
     // Decompress + decode the embedded circuit (ruzstd path).
-    let circuit_bytes = p7s_circuit_v12_decompressed();
+    let circuit_bytes = p7s_circuit_decompressed();
     let m_circuit = mem();
 
     let mut cursor = Cursor::new(circuit_bytes);

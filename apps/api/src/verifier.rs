@@ -16,16 +16,16 @@ use longfellow::p7s_zk::{
 };
 use longfellow::Codec;
 
-/// The committed, zstd-compressed p7s v12 circuit, embedded at build time.
+/// The committed, zstd-compressed p7s circuit, embedded at build time.
 ///
-/// Same asset crypto-dev's `circuit-tool` may regenerate later — the path
-/// is stable, so no action is needed here when that happens.
-static P7S_CIRCUIT_V12_ZST: &[u8] = include_bytes!(concat!(
+/// `circuit-tool` regenerates this asset in place at the same path, so
+/// no change is needed here when the circuit is rebuilt.
+static P7S_CIRCUIT_ZST: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../../crates/longfellow/circuits/p7s_circuit_v12.bin.zst"
+    "/../../crates/longfellow/circuits/p7s_circuit.bin.zst"
 ));
 
-/// A ready-to-use Longfellow verifier for p7s v12 proofs.
+/// A ready-to-use Longfellow verifier for p7s proofs.
 pub struct ProofVerifier {
     inner: P7sZkVerifier,
 }
@@ -34,7 +34,7 @@ impl ProofVerifier {
     /// Build the verifier from the circuit asset embedded in the binary.
     pub fn from_embedded_circuit() -> anyhow::Result<Self> {
         let circuit =
-            decompress_zstd(P7S_CIRCUIT_V12_ZST).context("decompress embedded p7s circuit")?;
+            decompress_zstd(P7S_CIRCUIT_ZST).context("decompress embedded p7s circuit")?;
         Self::from_circuit_bytes(&circuit)
     }
 
