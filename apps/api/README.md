@@ -120,12 +120,19 @@ account; every later proof (even after a QES certificate renewal —
 
 Tables: `challenges`, `relying_parties`, `accounts`, `pairwise` (the
 per-relying-party pseudonymous `sub`), `authorization_codes`,
-`access_tokens`.
+`access_tokens`; and the 2b additions — `rp_operators`, `magic_links`,
+`operator_sessions` (the RP operator console) and `consent_tickets`,
+`consents` (first-time-then-remembered user consent).
 
 > **v16 → 2a is a hard fork.** The 2a schema replaces the v16
 > `enrollments` / id-keyed `accounts` / `sessions` tables; there is no
 > production data, so a stale pre-2a database file must be **deleted**, not
 > migrated.
+>
+> **2a → 2b is likewise a hard fork.** 2b adds five tables and four
+> `relying_parties` columns; `CREATE TABLE IF NOT EXISTS` cannot add
+> columns to an existing table, so a stale 2a database file must also be
+> **deleted**, not migrated.
 
 ## Run
 
@@ -143,6 +150,8 @@ cargo test -p siwq-api         # unit + integration tests (real verifier + fixtu
 | `SIWQ_CHALLENGE_TTL_SECS` | `300` | Challenge validity |
 | `SIWQ_WEB_ORIGIN` | `http://localhost:5173` | CORS origin for `@siwq/web` |
 | `SIWQ_WEB_DIST` | `apps/web/dist` | Filesystem path to the built `@siwq/web` bundle — served at `/authorize` (`index.html`) and `/assets/`. A missing bundle falls back to a minimal built-in login page. |
+| `SIWQ_DASHBOARD_DIST` | `apps/dashboard/dist` | Filesystem path to the built `@siwq/dashboard` bundle — the RP operator console, served at `/dashboard`. |
+| `SIWQ_ADMIN_EMAILS` | — | Comma-separated operator emails granted admin rights (approve/reject relying parties). Empty if unset. |
 | `SIWQ_OIDC_ISSUER` | `http://localhost:8787` | OIDC issuer URL — `iss` claim / discovery base |
 | `SIWQ_OIDC_PEPPER` | — | **Required.** base64 of the 32-byte HMAC pepper for `account_key` derivation. Startup fails if unset. |
 | `SIWQ_OIDC_SIGNING_KEY` | — | **Required.** Filesystem path to a PKCS#8 PEM EC P-256 private key that signs ES256 ID tokens. Startup fails if unset or unreadable. |

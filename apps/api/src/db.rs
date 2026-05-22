@@ -19,6 +19,11 @@ use sqlx::SqlitePool;
 /// tables with the OIDC data model below. v16→2a is a hard fork — there is
 /// no production data, so a stale pre-2a database file must be **deleted**,
 /// not migrated.
+///
+/// 2b extends the model — five new tables plus four `relying_parties`
+/// columns. Because `CREATE TABLE IF NOT EXISTS` cannot add columns to an
+/// already-existing table, 2a→2b is likewise a hard fork: a stale 2a
+/// database file must be **deleted**, not migrated.
 const MIGRATIONS: &[&str] = &[
     // Issued, single-use authentication challenges. The QES proof inside
     // the OIDC `/authorize` flow still binds a fresh nonce + context.
@@ -33,12 +38,18 @@ const MIGRATIONS: &[&str] = &[
     )",
     // Registered OIDC relying parties. `redirect_uris` is a JSON array of
     // exact-match URIs; `client_secret` NULL ⇒ a public (PKCE-only) client.
+    // 2b: an RP is self-registered by an operator and starts `pending` —
+    // only an `approved` RP may run the `/authorize` flow.
     "CREATE TABLE IF NOT EXISTS relying_parties (
-        client_id     TEXT PRIMARY KEY,
-        client_name   TEXT NOT NULL,
-        redirect_uris TEXT NOT NULL,
-        client_secret TEXT,
-        created_at    TEXT NOT NULL
+        client_id        TEXT PRIMARY KEY,
+        client_name      TEXT NOT NULL,
+        redirect_uris    TEXT NOT NULL,
+        client_secret    TEXT,
+        created_at       TEXT NOT NULL,
+        status           TEXT NOT NULL DEFAULT 'pending',  -- pending | approved | rejected
+        operator_email   TEXT,
+        logo_uri         TEXT,
+        rejection_reason TEXT
     )",
     // One row per human. `account_key` = HMAC-SHA256(pepper, enroll_nullifier)
     // — the raw enroll_nullifier is never stored. The "1 human = 1 account"
@@ -72,6 +83,49 @@ const MIGRATIONS: &[&str] = &[
         token        TEXT PRIMARY KEY,
         pairwise_sub TEXT NOT NULL,
         expires_at   TEXT NOT NULL
+    )",
+    // 2b — RP onboarding + consent.
+    //
+    // Dashboard operators. Open sign-up — any email may register; it is
+    // client *approval*, not operator sign-up, that is gated.
+    "CREATE TABLE IF NOT EXISTS rp_operators (
+        email      TEXT PRIMARY KEY,
+        created_at TEXT NOT NULL
+    )",
+    // Single-use operator sign-in magic links (random 256-bit base64url).
+    "CREATE TABLE IF NOT EXISTS magic_links (
+        token      TEXT PRIMARY KEY,
+        email      TEXT    NOT NULL,
+        expires_at TEXT    NOT NULL,
+        consumed   INTEGER NOT NULL DEFAULT 0
+    )",
+    // Operator dashboard sessions (random 256-bit base64url id).
+    "CREATE TABLE IF NOT EXISTS operator_sessions (
+        session_id TEXT PRIMARY KEY,
+        email      TEXT NOT NULL,
+        expires_at TEXT NOT NULL
+    )",
+    // Short-lived single-use tickets stashing a verified authorization
+    // context across the first-time consent screen (random 256-bit
+    // base64url ticket).
+    "CREATE TABLE IF NOT EXISTS consent_tickets (
+        ticket         TEXT PRIMARY KEY,
+        account_key    BLOB    NOT NULL,
+        client_id      TEXT    NOT NULL,
+        redirect_uri   TEXT    NOT NULL,
+        state          TEXT,
+        nonce          TEXT,
+        code_challenge TEXT    NOT NULL,
+        expires_at     TEXT    NOT NULL,
+        consumed       INTEGER NOT NULL DEFAULT 0
+    )",
+    // Remembered user consent — one row per (human, RP) once granted, so a
+    // returning user skips the consent screen.
+    "CREATE TABLE IF NOT EXISTS consents (
+        account_key BLOB NOT NULL,
+        client_id   TEXT NOT NULL,
+        granted_at  TEXT NOT NULL,
+        PRIMARY KEY (account_key, client_id)
     )",
 ];
 

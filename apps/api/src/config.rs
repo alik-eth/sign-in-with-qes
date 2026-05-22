@@ -17,6 +17,14 @@ pub struct Config {
     /// `GET /authorize` serves `<web_dist>/index.html` and `/assets/*` is
     /// served from `<web_dist>/assets`. Default `apps/web/dist`.
     pub web_dist: String,
+    /// Filesystem path to the built `@siwq/dashboard` bundle
+    /// (`SIWQ_DASHBOARD_DIST`) — the RP operator console, served at
+    /// `/dashboard`. Default `apps/dashboard/dist`.
+    pub dashboard_dist: String,
+    /// Admin operator emails (`SIWQ_ADMIN_EMAILS`, comma-separated). An
+    /// operator whose email is in this list may approve/reject relying
+    /// parties; empty if unset.
+    pub admin_emails: Vec<String>,
     /// Dev mode — `/auth/challenge` issues a fixed, fixture-bound challenge
     /// so a pre-signed test `.p7s` passes the freshness check. NEVER enable
     /// in production: anti-replay freshness is effectively disabled, and the
@@ -79,6 +87,8 @@ impl Config {
             challenge_ttl_secs: env_parse("SIWQ_CHALLENGE_TTL_SECS", 300),
             web_origin: env_or("SIWQ_WEB_ORIGIN", "http://localhost:5173"),
             web_dist: env_or("SIWQ_WEB_DIST", "apps/web/dist"),
+            dashboard_dist: env_or("SIWQ_DASHBOARD_DIST", "apps/dashboard/dist"),
+            admin_emails: parse_admin_emails(&env_or("SIWQ_ADMIN_EMAILS", "")),
             dev_mode,
             dev_nonce,
             dev_context,
@@ -96,6 +106,8 @@ impl Config {
             challenge_ttl_secs: 300,
             web_origin: "http://localhost:5173".into(),
             web_dist: "apps/web/dist".into(),
+            dashboard_dist: "apps/dashboard/dist".into(),
+            admin_emails: vec!["admin@test".into()],
             dev_mode: false,
             dev_nonce: None,
             dev_context: None,
@@ -115,4 +127,47 @@ fn env_parse(key: &str, default: i64) -> i64 {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(default)
+}
+
+/// Parse a comma-separated `SIWQ_ADMIN_EMAILS` value into admin emails —
+/// each entry trimmed, blank entries (stray/trailing commas) dropped.
+fn parse_admin_emails(raw: &str) -> Vec<String> {
+    raw.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_admin_emails;
+
+    #[test]
+    fn admin_emails_split_on_commas_and_trim_each() {
+        assert_eq!(
+            parse_admin_emails("alice@idp.test, bob@idp.test ,  carol@idp.test"),
+            vec![
+                "alice@idp.test".to_string(),
+                "bob@idp.test".to_string(),
+                "carol@idp.test".to_string(),
+            ],
+        );
+    }
+
+    #[test]
+    fn admin_emails_is_empty_for_blank_or_whitespace_input() {
+        assert!(parse_admin_emails("").is_empty());
+        assert!(parse_admin_emails("   ").is_empty());
+        // Stray / trailing commas must not yield empty-string entries.
+        assert!(parse_admin_emails(" , ,  ").is_empty());
+    }
+
+    #[test]
+    fn admin_emails_drops_empty_entries_between_commas() {
+        assert_eq!(
+            parse_admin_emails("admin@idp.test,,ops@idp.test,"),
+            vec!["admin@idp.test".to_string(), "ops@idp.test".to_string()],
+        );
+    }
 }
