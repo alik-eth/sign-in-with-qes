@@ -12,6 +12,7 @@
 //! The server never receives the raw QES — only the proof and its public
 //! outputs (`nonce`, `enroll_nullifier`, `issuer_pk`, ...).
 
+pub mod accounts;
 pub mod config;
 pub mod db;
 pub mod error;

@@ -2154,6 +2154,7 @@ dependencies = [
  "base64",
  "der",
  "hex",
+ "hmac",
  "longfellow",
  "p256",
  "rand 0.9.4",

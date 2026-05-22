@@ -39,6 +39,7 @@ ruzstd = "0.7"
 base64 = "0.22"
 hex = "0.4"
 sha2 = "0.10"
+hmac = "0.12"
 rand = "0.9"
 
 # X.509 trusted-list + path validation (Task #6 — off-circuit anchor design).
