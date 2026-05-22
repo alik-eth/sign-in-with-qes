@@ -26,6 +26,7 @@ import {
   rotateSecret,
   whoami,
   type Client,
+  type ClientMode,
   type ClientStatus,
   type CreatedClient,
   type PendingClient,
@@ -48,6 +49,11 @@ const urisToText = (uris: string[]): string => uris.join('\n');
 
 function StatusBadge({ status }: { status: ClientStatus }) {
   return <span className={`badge badge--${status}`}>{status}</span>;
+}
+
+/** The client's verification mode (3a) as a small tag. */
+function ModeTag({ mode }: { mode: ClientMode }) {
+  return <span className={`mode-tag mode-tag--${mode}`}>{mode}</span>;
 }
 
 /** A one-time secret reveal — the secret is shown once and never refetchable. */
@@ -151,6 +157,7 @@ function CreateClientForm({ onCreated }: { onCreated: () => void }) {
   const [name, setName] = useState('');
   const [urisText, setUrisText] = useState('');
   const [confidential, setConfidential] = useState(false);
+  const [mode, setMode] = useState<ClientMode>('regular');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [created, setCreated] = useState<CreatedClient | null>(null);
@@ -169,11 +176,13 @@ function CreateClientForm({ onCreated }: { onCreated: () => void }) {
         client_name: name.trim(),
         redirect_uris,
         confidential,
+        mode,
       });
       setCreated(result);
       setName('');
       setUrisText('');
       setConfidential(false);
+      setMode('regular');
       onCreated();
     } catch (err) {
       setError(String((err as Error)?.message ?? err));
@@ -228,6 +237,42 @@ function CreateClientForm({ onCreated }: { onCreated: () => void }) {
           />
           <span className="field-hint">One per line — exact match.</span>
         </label>
+        <fieldset className="field modes">
+          <legend className="field-label">Verification mode</legend>
+          <label className="mode-option">
+            <input
+              type="radio"
+              name="mode"
+              checked={mode === 'regular'}
+              onChange={() => setMode('regular')}
+            />
+            <span className="mode-text">
+              <span className="mode-name">Regular</span>
+              <span className="mode-desc">
+                A stable, unique account per user — Sybil-resistant. The
+                relying party recognises a returning user.
+              </span>
+            </span>
+          </label>
+          <label className="mode-option">
+            <input
+              type="radio"
+              name="mode"
+              checked={mode === 'privacy'}
+              onChange={() => setMode('privacy')}
+            />
+            <span className="mode-text">
+              <span className="mode-name">Privacy</span>
+              <span className="mode-desc">
+                Personhood only — confirms a real human, with no account and
+                no way to recognise a returning user.
+              </span>
+            </span>
+          </label>
+          <span className="field-hint">
+            Set once at creation — a client's mode cannot be changed later.
+          </span>
+        </fieldset>
         <label className="check">
           <input
             type="checkbox"
@@ -381,6 +426,12 @@ function ClientCard({ client, onChanged }: { client: Client; onChanged: () => vo
           <dd>{client.confidential ? 'Confidential' : 'Public (PKCE)'}</dd>
         </div>
         <div className="meta-row">
+          <dt>Mode</dt>
+          <dd>
+            <ModeTag mode={client.mode} />
+          </dd>
+        </div>
+        <div className="meta-row">
           <dt>Redirect URIs</dt>
           <dd>
             <ul className="uri-list">
@@ -480,6 +531,12 @@ function PendingCard({
         <div className="meta-row">
           <dt>Operator</dt>
           <dd>{client.operator_email}</dd>
+        </div>
+        <div className="meta-row">
+          <dt>Mode</dt>
+          <dd>
+            <ModeTag mode={client.mode} />
+          </dd>
         </div>
         <div className="meta-row">
           <dt>Redirect URIs</dt>

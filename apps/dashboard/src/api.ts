@@ -13,6 +13,13 @@ const BASE = '/dashboard';
 /** Lifecycle status of a relying party, as reviewed by an admin. */
 export type ClientStatus = 'pending' | 'approved' | 'rejected';
 
+/**
+ * Verification mode (3a) — fixed at client creation, immutable thereafter.
+ * `regular` issues a Sybil-resistant per-user account; `privacy` attests
+ * personhood only — no account, no recognising a returning user.
+ */
+export type ClientMode = 'regular' | 'privacy';
+
 /** A relying party owned by the calling operator (`GET /api/clients`). */
 export interface Client {
   client_id: string;
@@ -23,6 +30,8 @@ export interface Client {
   rejection_reason: string | null;
   /** Whether the client is confidential (has a `client_secret`). */
   confidential: boolean;
+  /** Verification mode — `regular` or `privacy`. */
+  mode: ClientMode;
 }
 
 /** A pending client in the cross-operator admin queue (`GET /api/admin/pending`). */
@@ -33,6 +42,8 @@ export interface PendingClient {
   logo_uri: string | null;
   operator_email: string;
   status: 'pending';
+  /** Verification mode — `regular` or `privacy` — reviewed with the client. */
+  mode: ClientMode;
 }
 
 /** Result of creating a client — `client_secret` is present (once) for confidential clients. */
@@ -46,6 +57,8 @@ export interface CreateClientInput {
   client_name: string;
   redirect_uris: string[];
   confidential: boolean;
+  /** Verification mode — set once here, immutable after creation. */
+  mode: ClientMode;
 }
 
 /** Fields accepted by `PATCH /api/clients/:id` — each independently optional. */
