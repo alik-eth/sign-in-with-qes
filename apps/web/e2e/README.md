@@ -1,4 +1,4 @@
-# 2a — OIDC `/authorize` browser e2e (Task #45)
+# 2a/2b — OIDC `/authorize` browser e2e (Tasks #45, #56)
 
 A browser-level run of the full OpenID Connect authorization-code login: a real
 browser, driven by Playwright, against the IdP-served `apps/web` bundle and a
@@ -7,8 +7,9 @@ by construction.
 
 This is the coverage an api-level test (`oidc_flow.rs`) cannot give — the
 served-bundle wiring, the `#siwq-oidc-context` island contract, COOP/COEP
-isolation, and the fetch-`200 {redirect_to}`-then-`window.location.assign`
-mechanism (the class of the Gap-2 fetch/302 bug).
+isolation, the fetch-`200 {redirect_to}`-then-`window.location.assign`
+mechanism (the class of the Gap-2 fetch/302 bug), and the 2b
+first-time-then-remembered consent screen.
 
 ## What it asserts
 
@@ -17,8 +18,9 @@ mechanism (the class of the Gap-2 fetch/302 bug).
 | `GET /authorize` | siwq-api serves the apps/web bundle; the app reads the `#siwq-oidc-context` island |
 | served document | "Sign in to SIWQ Dev RP" rendered; the document is `crossOriginIsolated` (COOP/COEP) |
 | binding JSON | the app emits a 4-field JSON (`nonce, context, declaration, timestamp`) |
-| `POST /authorize/verify` | answers `200 { redirect_to }` — never a 302 |
-| trusted issuer | browser lands at `redirect_uri?code=…&state=…` |
+| first login | `/authorize/verify` answers `200 { consent_required }`; the consent screen is shown |
+| consent — Allow | `POST /authorize/consent` → `200`; browser lands at `redirect_uri?code=…&state=…` |
+| returning user | consent already on record → `/authorize/verify` returns the code directly, no screen |
 | untrusted issuer | browser lands at `redirect_uri?error=access_denied&state=…` |
 
 ## Run command

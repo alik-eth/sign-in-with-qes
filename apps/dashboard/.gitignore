@@ -1,2 +1,7 @@
 dist
 *.local
+
+# Playwright (e2e harness — Task #56)
+test-results
+playwright-report
+playwright/.cache

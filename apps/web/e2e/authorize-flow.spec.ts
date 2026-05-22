@@ -4,20 +4,23 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /**
- * Task #45 — 2a browser e2e: the full OIDC `/authorize` flow.
+ * 2a/2b browser e2e: the full OIDC `/authorize` flow, including consent.
  *
  * Drives a real browser end to end against the IdP-served `apps/web` bundle:
  *
  *   GET /authorize?client_id=… → siwq-api serves the apps/web bundle →
  *   the app reads the #siwq-oidc-context island, renders "Sign in to ‹RP›" →
- *   v16 prove (Web Worker) → POST /authorize/verify → 200 { redirect_to } →
+ *   v16 prove (Web Worker) → POST /authorize/verify → [first login: the
+ *   consent screen → POST /authorize/consent] → 200 { redirect_to } →
  *   window.location.assign → the browser lands at the RP's redirect_uri.
  *
  * This is the browser-level coverage an api test (`oidc_flow.rs`) cannot give:
  * the served-bundle wiring, the `#siwq-oidc-context` island contract, COOP/COEP
- * isolation, and the fetch-`200 {redirect_to}`-then-navigate mechanism — the
- * class of the Gap-2 (fetch/302) bug a browser-free test structurally misses.
+ * isolation, the fetch-`200 {redirect_to}`-then-navigate mechanism (the class
+ * of the Gap-2 fetch/302 bug), and the 2b first-time-then-remembered consent
+ * screen.
  *
+ * Tasks #45 (the `/authorize` flow) + #56 (the consent screen).
  * Run command + env: see `e2e/README.md`.
  */
 
@@ -110,7 +113,7 @@ test.describe('2a — OIDC /authorize browser flow', () => {
     await page.context().unrouteAll({ behavior: 'ignoreErrors' });
   });
 
-  test('trusted issuer → /authorize → prove → code redirect to the RP', async ({
+  test('first login → /authorize → prove → consent → Allow → code redirect', async ({
     page,
   }) => {
     await page.goto(authorizeUrl('rp-state-xyz', 'oidc-nonce-abc'));
@@ -142,10 +145,33 @@ test.describe('2a — OIDC /authorize browser flow', () => {
       'timestamp',
     ]);
 
+    // The proof verifies, but this is the user's first login to this RP —
+    // `/authorize/verify` answers `200 { consent_required }`, not a code.
     const verifyRes = await verify;
+    expect(verifyRes.status(), '/authorize/verify answers 200').toBe(200);
+    const verifyBody = (await verifyRes.json()) as {
+      consent_required?: boolean;
+    };
     expect(
-      verifyRes.status(),
-      '/authorize/verify answers 200 { redirect_to } — never a 302',
+      verifyBody.consent_required,
+      'a first login to this RP requires consent',
+    ).toBe(true);
+
+    // The consent screen is shown — "Allow ‹client_name› to sign you in?".
+    await expect(
+      page.getByRole('heading', { name: /Allow .* to sign you in/ }),
+      'the consent screen is shown on a first login',
+    ).toBeVisible();
+
+    // Allow → POST /authorize/consent → 200 { redirect_to } → navigate.
+    const consent = page.waitForResponse(
+      (r) => r.url().includes('/authorize/consent'),
+      { timeout: FLOW_TIMEOUT },
+    );
+    await page.getByRole('button', { name: 'Allow' }).click();
+    expect(
+      (await consent).status(),
+      '/authorize/consent answers 200 { redirect_to }',
     ).toBe(200);
 
     // The app follows the redirect via window.location.assign — the browser
@@ -165,6 +191,45 @@ test.describe('2a — OIDC /authorize browser flow', () => {
       landed.searchParams.get('error'),
       'no error on the happy path',
     ).toBeNull();
+  });
+
+  test('returning user → consent already recorded → straight to code', async ({
+    page,
+  }) => {
+    // Runs after the first-login test against the same harness DB: the
+    // `consents` row that test recorded means this login skips the screen.
+    // (The harness is serial — `workers: 1`, `fullyParallel: false`.)
+    await page.goto(authorizeUrl('rp-state-return', 'oidc-nonce-return'));
+    await expect(
+      page.getByRole('heading', { name: /Sign in to SIWQ Dev RP/ }),
+    ).toBeVisible();
+
+    const verify = page.waitForResponse(
+      (r) => r.url().includes('/authorize/verify'),
+      { timeout: FLOW_TIMEOUT },
+    );
+    await startSignIn(page, FIXTURE.trustedP7s);
+
+    // Consent is already on record — `/authorize/verify` returns the code
+    // redirect directly. The app navigates immediately on that response, so
+    // the body is not read here (it would race the navigation); the `200`
+    // status plus the URL assertion below carry the proof.
+    const verifyRes = await verify;
+    expect(verifyRes.status()).toBe(200);
+
+    // No Allow click — and no consent screen. Reaching the RP callback proves
+    // the consent screen was skipped: a returning user with consent on record
+    // is sent straight through. A shown consent screen would pause the flow
+    // until the timeout, failing this test.
+    await page.waitForURL(/\/dev-rp\/callback\?/, { timeout: FLOW_TIMEOUT });
+    const landed = new URL(page.url());
+    expect(landed.origin + landed.pathname).toBe(DEV_RP.redirectUri);
+    expect(
+      landed.searchParams.get('code'),
+      'an authorization code is delivered',
+    ).toMatch(/.+/);
+    expect(landed.searchParams.get('state')).toBe('rp-state-return');
+    expect(landed.searchParams.get('error')).toBeNull();
   });
 
   test('untrusted issuer → access_denied redirect to the RP', async ({
