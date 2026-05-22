@@ -17,6 +17,7 @@ use p256::ecdsa::signature::Verifier;
 use serde_json::Value;
 use tower::ServiceExt;
 
+use siwq_api::clients;
 use siwq_api::config::Config;
 use siwq_api::db;
 use siwq_api::oidc::jwt::OidcKeys;
@@ -60,6 +61,17 @@ async fn test_state() -> OidcState {
         db,
         config: Arc::new(Config::for_test()),
     };
+    // `/token` now requires an approved relying party; register the `rp-1`
+    // every code in this file is minted for.
+    clients::register_client(
+        &app.db,
+        "rp-1",
+        "Token Test RP",
+        &["https://rp-1.test/cb".to_string()],
+        None,
+    )
+    .await
+    .expect("register the test relying party");
     let keys =
         Arc::new(OidcKeys::from_pem(TEST_SIGNING_KEY_PEM, ISSUER).expect("load signing key"));
     OidcState { app, keys }

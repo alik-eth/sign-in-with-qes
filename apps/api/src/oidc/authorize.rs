@@ -52,6 +52,11 @@ pub async fn authorize(
         Ok(None) => return hard_error("unknown client_id"),
         Err(e) => return e.into_response(),
     };
+    // A pending / rejected client is unusable — treated exactly as an
+    // unknown client, so its review state never leaks to a caller.
+    if !client.is_approved() {
+        return hard_error("unknown client_id");
+    }
 
     // `redirect_uri` — must be a registered, exact-match redirect.
     let Some(redirect_uri) = params.get("redirect_uri").filter(|s| !s.is_empty()) else {
@@ -141,6 +146,10 @@ pub async fn verify(State(state): State<OidcState>, Json(req): Json<VerifyReques
         Ok(None) => return ApiError::BadRequest("unknown client_id".into()).into_response(),
         Err(e) => return e.into_response(),
     };
+    // A non-approved client is unusable — treated exactly as unknown.
+    if !client.is_approved() {
+        return ApiError::BadRequest("unknown client_id".into()).into_response();
+    }
     if !client.allows_redirect(&req.redirect_uri) {
         return ApiError::BadRequest("redirect_uri is not registered for this client".into())
             .into_response();

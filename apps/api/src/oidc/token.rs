@@ -20,6 +20,7 @@ use serde_json::json;
 use sqlx::SqlitePool;
 
 use super::OidcState;
+use crate::clients;
 use crate::error::ApiError;
 use crate::oidc::codes;
 use crate::util;
@@ -58,6 +59,13 @@ pub async fn token(
         ));
     }
     let db = &state.app.db;
+
+    // The relying party must be known and admin-approved — a client that is
+    // pending, rejected, or unknown cannot redeem a code (RFC 6749 §5.2).
+    let client = clients::get_client(db, &req.client_id).await?;
+    if !client.is_some_and(|c| c.is_approved()) {
+        return Ok(oauth_error(StatusCode::BAD_REQUEST, "invalid_client"));
+    }
 
     // Consume the code — single-use, unexpired, client-bound, PKCE-checked.
     // Every failure mode collapses to RFC 6749 `invalid_grant`.

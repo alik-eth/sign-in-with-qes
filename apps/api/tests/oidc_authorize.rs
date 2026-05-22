@@ -106,6 +106,17 @@ async fn register_test_rp(state: &OidcState, client_id: &str, name: &str, redire
     .expect("register the test relying party");
 }
 
+/// Force a registered client's review `status` (`pending` / `rejected` /
+/// `approved`).
+async fn set_client_status(state: &OidcState, client_id: &str, status: &str) {
+    sqlx::query("UPDATE relying_parties SET status = ? WHERE client_id = ?")
+        .bind(status)
+        .bind(client_id)
+        .execute(&state.app.db)
+        .await
+        .expect("set the client status");
+}
+
 /// Percent-encode a query-parameter value.
 fn enc(s: &str) -> String {
     let mut out = String::new();
@@ -484,4 +495,118 @@ async fn a_replayed_challenge_is_denied() {
     // The second submission reuses the now-consumed challenge — denied.
     let second = submit_proof(app, "chal-replay").await;
     assert_access_denied_redirect(second).await;
+}
+
+// ---------------------------------------------------------------------------
+// Client-status gating (#52) — only an `approved` client may run the flow.
+// ---------------------------------------------------------------------------
+
+/// `GET /authorize` for a `pending` client is the hard error page — no
+/// redirect, indistinguishable from an unknown client.
+#[tokio::test]
+async fn authorize_get_rejects_a_pending_client() {
+    let state = test_state().await;
+    register_test_rp(&state, "rp-pending", "Pending RP", "https://rp.test/cb").await;
+    set_client_status(&state, "rp-pending", "pending").await;
+    let uri = authorize_uri(&[
+        ("client_id", "rp-pending"),
+        ("redirect_uri", "https://rp.test/cb"),
+        ("response_type", "code"),
+        ("scope", "openid"),
+        ("state", "s1"),
+        ("code_challenge", PKCE_CHALLENGE),
+        ("code_challenge_method", "S256"),
+    ]);
+    let resp = send_get(oidc::router(state), &uri).await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert!(
+        location(&resp).is_none(),
+        "a non-approved client must never trigger a redirect"
+    );
+}
+
+/// `GET /authorize` for a `rejected` client is likewise the hard error page.
+#[tokio::test]
+async fn authorize_get_rejects_a_rejected_client() {
+    let state = test_state().await;
+    register_test_rp(&state, "rp-rejected", "Rejected RP", "https://rp.test/cb").await;
+    set_client_status(&state, "rp-rejected", "rejected").await;
+    let uri = authorize_uri(&[
+        ("client_id", "rp-rejected"),
+        ("redirect_uri", "https://rp.test/cb"),
+        ("response_type", "code"),
+        ("scope", "openid"),
+        ("state", "s1"),
+        ("code_challenge", PKCE_CHALLENGE),
+        ("code_challenge_method", "S256"),
+    ]);
+    let resp = send_get(oidc::router(state), &uri).await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert!(location(&resp).is_none());
+}
+
+/// `POST /authorize/verify` for a non-approved client is a hard `400` —
+/// rejected before any proof work, exactly like an unknown client.
+#[tokio::test]
+async fn authorize_verify_rejects_a_non_approved_client() {
+    let state = test_state().await;
+    register_test_rp(&state, "rp-pending", "Pending RP", "https://rp.test/cb").await;
+    set_client_status(&state, "rp-pending", "pending").await;
+
+    let body = serde_json::json!({
+        "client_id": "rp-pending",
+        "redirect_uri": "https://rp.test/cb",
+        "state": "s1",
+        "nonce": "n1",
+        "code_challenge": PKCE_CHALLENGE,
+        "challenge_id": "chal-x",
+        "proof": "AA==",
+        "public_blob": "AA==",
+    })
+    .to_string();
+    let resp = oidc::router(state)
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/authorize/verify")
+                .header("content-type", "application/json")
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.status(),
+        StatusCode::BAD_REQUEST,
+        "a non-approved client is rejected before the proof is examined"
+    );
+}
+
+/// `POST /token` for a non-approved client is `400 invalid_client`.
+#[tokio::test]
+async fn token_rejects_a_non_approved_client() {
+    let state = test_state().await;
+    register_test_rp(&state, "rp-pending", "Pending RP", "https://rp.test/cb").await;
+    set_client_status(&state, "rp-pending", "pending").await;
+    let code = codes::mint_code(&state.app.db, "rp-pending", "sub-1", None, PKCE_CHALLENGE)
+        .await
+        .expect("mint an authorization code");
+
+    let form = format!(
+        "grant_type=authorization_code&code={code}\
+         &client_id=rp-pending&code_verifier={PKCE_VERIFIER}"
+    );
+    let resp = oidc::router(state)
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/token")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(Body::from(form))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(json_body(resp).await["error"], "invalid_client");
 }

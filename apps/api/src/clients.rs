@@ -137,7 +137,13 @@ pub async fn get_client(
     }))
 }
 
-/// Register a relying party. `redirect_uris` is stored as a JSON array.
+/// Register an **approved** relying party. `redirect_uris` is stored as a
+/// JSON array.
+///
+/// This is the trusted programmatic registration path — Rust-only, no HTTP
+/// surface — so a client registered here is `approved` and usable
+/// immediately. The 2b *gated* path is dashboard self-service, which
+/// creates `pending` clients (see `dashboard::clients`).
 pub async fn register_client(
     db: &SqlitePool,
     client_id: &str,
@@ -149,8 +155,8 @@ pub async fn register_client(
         .map_err(|e| ApiError::Internal(format!("cannot serialize redirect_uris: {e}")))?;
     sqlx::query(
         "INSERT INTO relying_parties
-            (client_id, client_name, redirect_uris, client_secret, created_at)
-         VALUES (?, ?, ?, ?, datetime('now'))",
+            (client_id, client_name, redirect_uris, client_secret, created_at, status)
+         VALUES (?, ?, ?, ?, datetime('now'), 'approved')",
     )
     .bind(client_id)
     .bind(client_name)
@@ -177,17 +183,20 @@ pub const DEV_RP_REDIRECT_URI: &str = "http://localhost:8787/dev-rp/callback";
 /// Idempotently seed the `SIWQ_DEV` test relying party.
 ///
 /// Registers [`DEV_RP_CLIENT_ID`] as a public (PKCE-only) client —
-/// `client_secret` is `NULL`. `ON CONFLICT DO NOTHING` makes it safe to run
-/// on every dev-mode startup. Strictly dev-mode only: the caller
-/// ([`crate::run`]) gates it on [`crate::config::Config::dev_mode`], and the
-/// server already refuses a non-loopback bind while dev mode is on.
+/// `client_secret` is `NULL` — and `approved`, so the 2a browser e2e keeps
+/// working once 2b's client-status gating is in place. `ON CONFLICT DO
+/// NOTHING` makes it safe to run on every dev-mode startup. Strictly
+/// dev-mode only: the caller ([`crate::run`]) gates it on
+/// [`crate::config::Config::dev_mode`], and the server already refuses a
+/// non-loopback bind while dev mode is on.
 pub async fn seed_dev_relying_party(db: &SqlitePool) -> Result<(), ApiError> {
     let redirect_uris_json = serde_json::to_string(&[DEV_RP_REDIRECT_URI])
         .map_err(|e| ApiError::Internal(format!("cannot serialize redirect_uris: {e}")))?;
     sqlx::query(
         "INSERT INTO relying_parties
-            (client_id, client_name, redirect_uris, client_secret, created_at)
-         VALUES (?, ?, ?, NULL, datetime('now'))
+            (client_id, client_name, redirect_uris, client_secret, created_at,
+             status, operator_email)
+         VALUES (?, ?, ?, NULL, datetime('now'), 'approved', 'dev@siwq.local')
          ON CONFLICT(client_id) DO NOTHING",
     )
     .bind(DEV_RP_CLIENT_ID)
@@ -233,6 +242,11 @@ mod tests {
         assert_eq!(rp.client_name, "Example RP");
         assert_eq!(rp.redirect_uris, uris);
         assert_eq!(rp.client_secret, None);
+        assert_eq!(
+            rp.status,
+            ClientStatus::Approved,
+            "register_client registers an approved (trusted, programmatic) client"
+        );
 
         assert!(rp.allows_redirect("https://rp.example/alt"));
         assert!(
@@ -278,6 +292,10 @@ mod tests {
         assert_eq!(
             rp.client_secret, None,
             "the dev RP is a public PKCE client — no secret"
+        );
+        assert!(
+            rp.is_approved(),
+            "the dev RP is seeded approved so the 2a browser e2e survives 2b gating"
         );
         assert!(
             rp.allows_redirect(DEV_RP_REDIRECT_URI),
