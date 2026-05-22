@@ -5,6 +5,7 @@
 //! dashboard router and its shared state; the request handlers live in the
 //! submodules.
 
+mod admin;
 mod auth;
 mod clients;
 
@@ -35,6 +36,12 @@ impl FromRef<DashboardState> for SqlitePool {
     }
 }
 
+impl FromRef<DashboardState> for Arc<Config> {
+    fn from_ref(state: &DashboardState) -> Arc<Config> {
+        Arc::clone(&state.config)
+    }
+}
+
 /// Router for the operator dashboard API — magic-link auth, the `whoami`
 /// probe, and operator-scoped client CRUD. Served same-origin under
 /// `/dashboard`, so no CORS layer.
@@ -52,6 +59,15 @@ pub fn dashboard_router(state: DashboardState) -> Router {
         .route(
             "/dashboard/api/clients/{id}/rotate-secret",
             post(clients::rotate_secret),
+        )
+        .route("/dashboard/api/admin/pending", get(admin::pending))
+        .route(
+            "/dashboard/api/admin/clients/{id}/approve",
+            post(admin::approve),
+        )
+        .route(
+            "/dashboard/api/admin/clients/{id}/reject",
+            post(admin::reject),
         )
         .with_state(state)
 }

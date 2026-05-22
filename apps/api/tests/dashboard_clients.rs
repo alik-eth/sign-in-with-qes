@@ -292,3 +292,119 @@ async fn rotate_secret_issues_a_new_secret_without_changing_status() {
         "rotating the secret must not trigger re-review"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Admin approval API — Task 5.
+// ---------------------------------------------------------------------------
+
+/// An admin (email in `SIWQ_ADMIN_EMAILS`) sees every `pending` client,
+/// across all operators.
+#[tokio::test]
+async fn admin_sees_the_pending_queue_across_operators() {
+    let (router, db) = harness().await;
+    let cookie_a = operator_cookie(&db, "op-a@idp.test").await;
+    let cookie_b = operator_cookie(&db, "op-b@idp.test").await;
+    create_client(&router, &cookie_a, "A RP", &["https://a.test/cb"], false).await;
+    create_client(&router, &cookie_b, "B RP", &["https://b.test/cb"], false).await;
+
+    // `Config::for_test()` lists `admin@test` in `admin_emails`.
+    let admin = operator_cookie(&db, "admin@test").await;
+    let resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/dashboard/api/admin/pending")
+                .header("cookie", &admin)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = json_body(resp).await;
+    assert_eq!(
+        body.as_array().expect("a JSON array").len(),
+        2,
+        "the admin sees both operators' pending clients"
+    );
+}
+
+/// A non-admin operator is forbidden (`403`) from the pending queue.
+#[tokio::test]
+async fn a_non_admin_operator_cannot_see_the_pending_queue() {
+    let (router, db) = harness().await;
+    let cookie = operator_cookie(&db, "op-a@idp.test").await;
+    let resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/dashboard/api/admin/pending")
+                .header("cookie", &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+}
+
+/// Admin approve flips a client to `approved`.
+#[tokio::test]
+async fn admin_approve_sets_status_approved() {
+    let (router, db) = harness().await;
+    let cookie = operator_cookie(&db, "op-a@idp.test").await;
+    let (_, body) = create_client(&router, &cookie, "RP", &["https://rp.test/cb"], false).await;
+    let client_id = body["client_id"].as_str().unwrap().to_string();
+
+    let admin = operator_cookie(&db, "admin@test").await;
+    let resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/dashboard/api/admin/clients/{client_id}/approve"))
+                .header("cookie", &admin)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(client_status(&db, &client_id).await, "approved");
+}
+
+/// Admin reject flips a client to `rejected` and records the reason.
+#[tokio::test]
+async fn admin_reject_sets_status_and_records_the_reason() {
+    let (router, db) = harness().await;
+    let cookie = operator_cookie(&db, "op-a@idp.test").await;
+    let (_, body) = create_client(&router, &cookie, "RP", &["https://rp.test/cb"], false).await;
+    let client_id = body["client_id"].as_str().unwrap().to_string();
+
+    let admin = operator_cookie(&db, "admin@test").await;
+    let resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/dashboard/api/admin/clients/{client_id}/reject"))
+                .header("cookie", &admin)
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({ "reason": "redirect_uris must be HTTPS" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(client_status(&db, &client_id).await, "rejected");
+
+    let reason: Option<String> =
+        sqlx::query_scalar("SELECT rejection_reason FROM relying_parties WHERE client_id = ?")
+            .bind(&client_id)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert_eq!(reason.as_deref(), Some("redirect_uris must be HTTPS"));
+}
