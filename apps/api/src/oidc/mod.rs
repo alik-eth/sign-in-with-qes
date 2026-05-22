@@ -10,6 +10,7 @@ pub mod authorize;
 pub mod codes;
 pub mod discovery;
 pub mod jwt;
+pub mod token;
 
 use std::sync::Arc;
 
@@ -49,5 +50,7 @@ pub fn router(state: OidcState) -> Router {
             "/authorize/verify",
             post(authorize::verify).layer(DefaultBodyLimit::max(PROOF_BODY_LIMIT)),
         )
+        .route("/token", post(token::token))
+        .route("/userinfo", get(token::userinfo))
         .with_state(state)
 }
