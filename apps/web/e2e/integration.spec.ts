@@ -1,37 +1,27 @@
 import { test, expect, type Page } from '@playwright/test';
+import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /**
- * Task #8 — end-to-end web → api integration test.
+ * Task #29 — v16 end-to-end web → api verification.
  *
  * Drives the real `apps/web` UI against a real `@siwq/api` and asserts the
- * whole product path:
+ * whole product path on the v16 (passkey-free) schema:
  *
  *   challenge issuance → off-thread proof generation → POST /auth/verify →
  *   session issued → enrollment registry enforcing "1 human = 1 account" →
  *   rejection rendering → issuer trusted-list verdict.
  *
- * STAGED — the harness is complete and self-contained; it goes green once the
- * combined-v15 trio lands. Open gates:
- *   - #16 v15 Rust host (declaration swap + schema 15)
- *   - #17 v15 apps/api pk-removal ripple
- *   - #19 v15 joint smoke + fixture regeneration — the FIXTURE block below
+ * v16 removed `holder_seed` / the passkey entirely — the QES is the sole
+ * credential. The binding JSON is 4-field, there is no client-side secret to
+ * pre-seed, and `p7s_prove` is 2-arg. The two-run "1 human = 1 account" check
+ * still holds — it is `enroll_nullifier`-based, unaffected by the removal.
  *
- * #9 (binding-JSON construction) is code-complete — the v15 declaration is
- * wired and pinned. #18 (register_or_login dedup) is closed as not-a-bug; the
- * run-2 case below is the positive re-confirmation that the dedup symptom is
- * genuinely absent — it must run on a CONSISTENT v15 tree, never mid-migration.
- *
- * To move v14 → combined v15: update the FIXTURE block — nothing else.
  * Run command + required SIWQ_DEV env: see `e2e/README.md`.
  */
 
-/* ── FIXTURE SET — the single block to flip for combined v15 ──────────────────
- *
- * Everything version-specific lives here. Combined v15 (#19 regenerates the
- * fixtures) changes only these values — no test-body edits.
- */
+/* ── FIXTURE SET — the single block to flip for a future schema bump ───────── */
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '../../..');
 const FIXTURES_DIR = join(REPO_ROOT, 'crates/p7s/fixtures');
 
@@ -44,28 +34,12 @@ const FIXTURE = {
    * rejection).
    */
   untrustedP7s: join(FIXTURES_DIR, 'testissuer-b-binding-v14.qkb.p7s'),
-  /**
-   * The 32-byte `holder_seed` the fixtures' `holder_seed_commit` was built
-   * from — `gen_v12_fixture.rs` pins `HOLDER_SEED = [0x42; 32]`. The harness
-   * forces the IndexedDB holder-seed provider and pre-seeds exactly this, so
-   * it deterministically reaches `p7s_prove` (a wrong value fails proving
-   * with `HolderSeedMismatch`). Both fixtures share the pinned constant.
-   */
-  holderSeedHex: '42'.repeat(32),
 } as const;
+// NOTE: the `.p7s` filenames keep stale v12/v14 suffixes — the *content* is
+// v16 (4-field binding JSON). The version-suffix rename is backlog #23.
 
-/* ── apps/web holder-seed store coordinates (keep in sync w/ holderSeed.ts) ── */
-const SEED_DB = 'siwq-web';
-const SEED_STORE = 'holder';
-const SEED_KEY = 'holder_seed';
-
-/**
- * App URL. `?holderSeed=indexeddb` forces the IndexedDB holder-seed provider
- * (`src/holderSeed.ts` → `selectHolderSeedProvider`), so the pre-seeded
- * fixture seed — not whatever a passkey authenticator happens to derive —
- * deterministically reaches `p7s_prove`.
- */
-const FIXTURE_URL = '/?holderSeed=indexeddb';
+/** Expected key set of the v16 binding JSON — no `holder_seed_commit`. */
+const V16_BINDING_KEYS = ['context', 'declaration', 'nonce', 'timestamp'];
 
 /** A real Longfellow prove is ~16 s; verify adds a round trip. Be generous. */
 const VERIFY_TIMEOUT = 150_000;
@@ -73,63 +47,34 @@ const VERIFY_TIMEOUT = 150_000;
 /* ── helpers ─────────────────────────────────────────────────────────────── */
 
 /**
- * Pre-seed IndexedDB with a known `holder_seed`.
- *
- * The harness loads the app with `?holderSeed=indexeddb`, which forces the
- * `IndexedDbHolderSeedProvider` directly (bypassing the passkey route) — so
- * `getOrCreate()` deterministically returns this pre-seeded value. It must
- * equal the seed the fixture's `holder_seed_commit` was built from, or proving
- * fails with `HolderSeedMismatch`.
- */
-async function presetHolderSeed(page: Page, seedHex: string): Promise<void> {
-  await page.evaluate(
-    ({ db, store, key, hex }) =>
-      new Promise<void>((resolve, reject) => {
-        const bytes = new Uint8Array(
-          (hex.match(/.{2}/g) ?? []).map((h) => parseInt(h, 16)),
-        );
-        const open = indexedDB.open(db, 1);
-        open.onupgradeneeded = () => {
-          const d = open.result;
-          if (!d.objectStoreNames.contains(store)) d.createObjectStore(store);
-        };
-        open.onsuccess = () => {
-          const d = open.result;
-          const tx = d.transaction(store, 'readwrite');
-          tx.objectStore(store).put(bytes, key);
-          tx.oncomplete = () => {
-            d.close();
-            resolve();
-          };
-          tx.onerror = () => {
-            d.close();
-            reject(tx.error);
-          };
-        };
-        open.onerror = () => reject(open.error);
-      }),
-    { db: SEED_DB, store: SEED_STORE, key: SEED_KEY, hex: seedHex },
-  );
-}
-
-/**
- * Drive the construct→sign→prove flow: begin, then upload the signed `.p7s`.
+ * Drive the construct→sign→prove flow: begin, capture the downloaded binding
+ * JSON, then upload the signed `.p7s`.
  *
  * `Begin sign-in` requests a challenge, assembles + downloads the binding JSON,
  * and pauses on the signature step. The harness then uploads a *pre-signed*
  * fixture `.p7s` (there is no automated QES signer) to resume into proving.
+ * Returns the parsed binding JSON the app emitted, for assertion.
  */
-async function startSignIn(page: Page, p7sPath: string): Promise<void> {
+async function startSignIn(
+  page: Page,
+  p7sPath: string,
+): Promise<Record<string, unknown>> {
+  const downloadP = page.waitForEvent('download');
   await page.getByRole('button', { name: 'Begin sign-in' }).click();
+  const download = await downloadP;
+  const binding = JSON.parse(
+    readFileSync(await download.path(), 'utf8'),
+  ) as Record<string, unknown>;
   // The file input is hidden behind the dropzone — set files on it directly.
   const input = page.locator('input[type="file"]');
   await input.waitFor({ state: 'attached' });
   await input.setInputFiles(p7sPath);
+  return binding;
 }
 
 /* ── tests ───────────────────────────────────────────────────────────────── */
 
-test.describe('Sign in with QES — web → api integration', () => {
+test.describe('Sign in with QES — v16 web → api integration', () => {
   /**
    * Mock-free by construction. A stray Playwright `route` mock (e.g. left over
    * from interactive debugging) would silently fake every verdict — exactly
@@ -147,8 +92,7 @@ test.describe('Sign in with QES — web → api integration', () => {
   test('challenge → prove → verify → session, with 1 human = 1 account', async ({
     page,
   }) => {
-    await page.goto(FIXTURE_URL);
-    await presetHolderSeed(page, FIXTURE.holderSeedHex);
+    await page.goto('/');
 
     // ── Run 1 — first login for this person → a new account ──
     const challenge1 = page.waitForResponse(
@@ -159,7 +103,13 @@ test.describe('Sign in with QES — web → api integration', () => {
       (r) => r.url().includes('/auth/verify'),
       { timeout: VERIFY_TIMEOUT },
     );
-    await startSignIn(page, FIXTURE.trustedP7s);
+    const binding = await startSignIn(page, FIXTURE.trustedP7s);
+
+    // v16: the app emits a 4-field binding JSON — no `holder_seed_commit`.
+    expect(
+      Object.keys(binding).sort(),
+      'v16 binding JSON is 4-field',
+    ).toEqual(V16_BINDING_KEYS);
 
     const chalRes = await challenge1;
     expect(chalRes.status(), 'challenge issued').toBe(200);
@@ -189,9 +139,9 @@ test.describe('Sign in with QES — web → api integration', () => {
     const res2 = await verify2;
     expect(res2.status()).toBe(200);
     const body2 = await res2.json();
-    // "1 human = 1 account": same person ⇒ same enrollment nullifier ⇒ the
-    // SAME account, and NOT flagged new. #18 verified register_or_login is
-    // correct — this is the positive re-confirmation the symptom is absent.
+    // "1 human = 1 account": same person ⇒ same `enroll_nullifier` ⇒ the SAME
+    // account, NOT flagged new. v16 keeps `enroll_nullifier`, so the invariant
+    // is unchanged by the passkey removal.
     expect(
       body2.enroll_nullifier,
       'same person → same enrollment nullifier',
@@ -206,8 +156,7 @@ test.describe('Sign in with QES — web → api integration', () => {
   });
 
   test('untrusted issuer → proof rejected and rendered', async ({ page }) => {
-    await page.goto(FIXTURE_URL);
-    await presetHolderSeed(page, FIXTURE.holderSeedHex);
+    await page.goto('/');
 
     const verify = page.waitForResponse(
       (r) => r.url().includes('/auth/verify'),

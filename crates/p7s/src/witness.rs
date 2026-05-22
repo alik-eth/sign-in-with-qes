@@ -25,15 +25,6 @@ pub struct P7sWitness {
     /// into the public blob as a circuit public output; the verifier
     /// checks it against its QTSP trusted list off-circuit.
     pub issuer_pk: [u8; 65],
-
-    /// v12 (Plan 1, 2026-04-27) — 32-byte holder secret. Path A
-    /// derives it from a wallet EIP-712 signature; Path B from a
-    /// TEE-ECDH session. Opaque to the circuit and to this crate;
-    /// fed to the v12 nullifier preimage and the enroll_commit
-    /// preimage as a private witness. Until parser wiring lands
-    /// (Task 2.2), callers pass `[0u8; 32]` — a clearly-unset
-    /// sentinel.
-    pub holder_seed: [u8; 32],
 }
 
 /// Byte offsets into the p7s DER bytes that the circuit must locate.
@@ -128,91 +119,30 @@ pub struct P7sOffsets {
     /// Exposed as a public output for frontend-policy anti-replay.
     pub json_timestamp_start: usize,
     pub json_timestamp_len: usize,
-
-    /// v12 (Plan 1, 2026-04-27) — raw lowercase hex body of the
-    /// `"holder_seed_commit"` field, 64 hex chars (32 bytes). The
-    /// circuit's invariant 13 routes a 64-byte window from
-    /// `signed_content` at `json_holder_seed_commit_start` and
-    /// hex-decodes it; the decoded 32 bytes are then constrained to
-    /// equal `enroll_commit_target = SHA-256(0x03 || holder_seed)`.
-    /// Set to (0, 0) for v11 fixtures that lack the field — the host
-    /// then treats them as v12-incompatible and refuses to build a
-    /// witness.
-    pub json_holder_seed_commit_start: usize,
-    pub json_holder_seed_commit_len: usize,
-
 }
 
 /// Public outputs the verifier sees after the ZK proof passes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct P7sPublicOutputs {
-    /// SHA-256(stable_id ‖ context).
-    pub nullifier: [u8; 32],
     /// SHA-256(stable_id).
     pub binding_hash: [u8; 32],
     /// Freshness nonce from the JSON (32 raw bytes).
     pub nonce: [u8; 32],
 }
 
-/// Parse a p7s and build the witness (offsets + context + issuer pk +
-/// holder_seed). v14 (off-circuit anchor redesign) — the issuer/root
-/// public key is extracted from the issuer cert in the p7s
-/// `certificates` SET, not supplied by the caller. v12 (Plan 1,
-/// 2026-04-27) requires the caller to supply the 32-byte `holder_seed`
-/// (Path A: derived from a wallet EIP-712 signature; Path B: from
-/// TEE-ECDH). The host cross-checks `SHA-256(0x03 || holder_seed) ==
-/// holder_seed_commit` where `holder_seed_commit` is the 32-byte hex
-/// value embedded in the QTSP-signed binding JSON. This catches
-/// "wrong seed for this credential" at parse time with a clean
-/// `P7sError::HolderSeedMismatch` rather than letting the in-circuit
-/// invariant 13 surface as an opaque `P7S_PROVER_FAILURE`.
-pub fn build_witness(
-    p7s_bytes: &[u8],
-    context: &[u8],
-    holder_seed: [u8; 32],
-) -> Result<P7sWitness, P7sError> {
+/// Parse a p7s and build the witness (offsets + context + issuer pk).
+/// v14 (off-circuit anchor redesign) — the issuer/root public key is
+/// extracted from the issuer cert in the p7s `certificates` SET, not
+/// supplied by the caller. v16 (remove the passkey) dropped the
+/// `holder_seed` argument and its `holder_seed_commit` cross-check: the
+/// schema no longer carries a passkey-derived secret.
+pub fn build_witness(p7s_bytes: &[u8], context: &[u8]) -> Result<P7sWitness, P7sError> {
     let (offsets, issuer_pk) = parser::locate_offsets(p7s_bytes)?;
-
-    // v12 cross-check: enroll_commit_v12(holder_seed) must equal the
-    // QTSP-signed holder_seed_commit hex inside the binding JSON.
-    let hsc_hex = &p7s_bytes[offsets.json_holder_seed_commit_start
-        ..offsets.json_holder_seed_commit_start + offsets.json_holder_seed_commit_len];
-    let mut hsc_bytes = [0u8; 32];
-    decode_hex_into(hsc_hex, &mut hsc_bytes)?;
-    let expected = crate::outputs::enroll_commit_v12(&holder_seed);
-    if expected != hsc_bytes {
-        return Err(P7sError::HolderSeedMismatch);
-    }
 
     Ok(P7sWitness {
         p7s_bytes: p7s_bytes.to_vec(),
         offsets,
         context: context.to_vec(),
         issuer_pk,
-        holder_seed,
     })
-}
-
-fn decode_hex_into(hex: &[u8], out: &mut [u8; 32]) -> Result<(), P7sError> {
-    if hex.len() != 64 {
-        return Err(P7sError::Der(format!(
-            "holder_seed_commit hex len {} != 64",
-            hex.len()
-        )));
-    }
-    for (i, pair) in hex.chunks_exact(2).enumerate() {
-        let hi = hex_digit(pair[0])?;
-        let lo = hex_digit(pair[1])?;
-        out[i] = (hi << 4) | lo;
-    }
-    Ok(())
-}
-
-fn hex_digit(b: u8) -> Result<u8, P7sError> {
-    match b {
-        b'0'..=b'9' => Ok(b - b'0'),
-        b'a'..=b'f' => Ok(b - b'a' + 10),
-        b'A'..=b'F' => Ok(b - b'A' + 10),
-        _ => Err(P7sError::Der(format!("bad hex char: {b:#x}"))),
-    }
 }

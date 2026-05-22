@@ -22,7 +22,7 @@ const SIGNED_ATTRS_MD_PREFIX: [u8; SIGNED_ATTRS_MD_PREFIX_LEN] = [
     0x04, 0x20,
 ];
 
-/// Build a minimal valid v12 witness blob. SPKI placed at cert_tbs[0],
+/// Build a minimal valid v16 witness blob. SPKI placed at cert_tbs[0],
 /// SUBJECT_SN at cert_tbs[100..109]; messageDigest prefix at
 /// signed_attrs[17..34] (offset 17 because the first byte of
 /// signed_attrs MUST be the CAdES `[0] IMPLICIT` tag 0xA0).
@@ -48,9 +48,8 @@ fn build_valid_witness_blob() -> Vec<u8> {
     blob.extend_from_slice(&0u32.to_le_bytes());
     blob.extend_from_slice(&0u32.to_le_bytes());
 
-    // holder_seed_commit (v12).
-    blob.extend_from_slice(&0u32.to_le_bytes());
-    blob.extend_from_slice(&[b'0'; HOLDER_SEED_COMMIT_HEX_LEN]);
+    // v16 (remove the passkey): no `json_holder_seed_commit_offset` /
+    // `holder_seed_commit_hex`.
 
     // message_digest.
     blob.extend_from_slice(&[0u8; MESSAGE_DIGEST_LEN]);
@@ -93,8 +92,7 @@ fn build_valid_witness_blob() -> Vec<u8> {
     blob.extend_from_slice(&100u32.to_le_bytes()); // subject_sn_offset
     blob.extend_from_slice(&0u32.to_le_bytes()); // subject_dn_start_offset
 
-    // v12 holder_seed.
-    blob.extend_from_slice(&[0u8; HOLDER_SEED_LEN]);
+    // v16 (remove the passkey): no trailing `holder_seed`.
 
     blob
 }
@@ -103,10 +101,9 @@ fn build_valid_public_blob() -> Vec<u8> {
     let mut blob = Vec::with_capacity(256);
     blob.extend_from_slice(&BLOB_SCHEMA_VERSION.to_le_bytes());
     blob.extend_from_slice(&[0u8; 32]);
-    // v15 (combined schema migration): no holder `pk`.
+    // v15 (combined schema migration): no holder `pk`. v16 (remove the
+    // passkey): no per-app `nullifier` and no `enroll_commit`.
     blob.extend_from_slice(&[0u8; NONCE_BYTES]);
-    blob.extend_from_slice(&[0u8; NULLIFIER_LEN]);
-    blob.extend_from_slice(&[0u8; ENROLL_COMMIT_LEN]);
     blob.extend_from_slice(&[0u8; ENROLL_NULLIFIER_LEN]);
     // 65-byte SEC1 issuer_pk — first byte must be the 0x04 tag.
     let mut issuer_pk = [0u8; PK_BYTES];
@@ -125,7 +122,6 @@ fn witness_round_trip_minimal() {
     assert_eq!(parsed.signed_attrs_len, 512);
     assert_eq!(parsed.subject_sn_offset_in_tbs, 100);
     assert_eq!(parsed.subject_dn_start_offset_in_tbs, 0);
-    assert_eq!(parsed.holder_seed, [0u8; HOLDER_SEED_LEN]);
 }
 
 #[test]
@@ -142,10 +138,10 @@ fn witness_rejects_wrong_schema() {
 #[test]
 fn witness_rejects_bad_spki_prefix() {
     let mut blob = build_valid_witness_blob();
-    // cert_tbs lives at byte offset 1252 within the blob (v15: −134
-    // after the `json_pk_offset` + `pk_hex` removal); corrupt its
-    // first byte.
-    let cert_tbs_pos = 1252;
+    // cert_tbs lives at byte offset 1184 within the blob (v16: −68
+    // after the `json_holder_seed_commit_offset` + `holder_seed_commit_hex`
+    // removal); corrupt its first byte.
+    let cert_tbs_pos = 1184;
     blob[cert_tbs_pos] ^= 0xff;
     let err = parse_witness_blob(&blob).expect_err("bad SPKI must reject");
     assert!(
@@ -169,10 +165,9 @@ fn witness_rejects_trailing_bytes() {
 fn witness_rejects_dn_start_after_sn() {
     let mut blob = build_valid_witness_blob();
     let len = blob.len();
-    // Tail layout (v14, offsets back from end): holder_seed[32] |
-    // subject_dn_start_offset[4] | subject_sn_offset[4]. So dn_start
-    // sits at len-36.
-    let dn_start_pos = len - 36;
+    // Tail layout (v16, offsets back from end): subject_sn_offset[4]
+    // | subject_dn_start_offset[4]. So dn_start sits at len-4.
+    let dn_start_pos = len - 4;
     blob[dn_start_pos..dn_start_pos + 4].copy_from_slice(&200u32.to_le_bytes());
     let err = parse_witness_blob(&blob).expect_err("dn_start >= sn must reject");
     assert!(
@@ -209,8 +204,6 @@ fn public_round_trip() {
     let parsed = parse_public_blob(&blob).expect("minimal valid public must parse");
     assert_eq!(parsed.issuer_pk[0], 0x04, "issuer_pk SEC1 tag");
     assert_eq!(parsed.context_hash, [0u8; 32]);
-    assert_eq!(parsed.nullifier, [0u8; NULLIFIER_LEN]);
-    assert_eq!(parsed.enroll_commit, [0u8; ENROLL_COMMIT_LEN]);
     assert_eq!(parsed.enroll_nullifier, [0u8; ENROLL_NULLIFIER_LEN]);
 }
 
@@ -251,12 +244,11 @@ fn public_rejects_trailing_bytes() {
 }
 
 #[test]
-fn public_blob_length_is_229() {
-    // v15 public blob is 229 bytes (4 schema + 32 ctx_hash + 32 nonce
-    // + 32 nullifier + 32 enroll_commit + 32 enroll_nullifier + 65
-    // issuer_pk). v15 (combined schema migration) dropped the holder
-    // `pk`.
-    assert_eq!(build_valid_public_blob().len(), 229);
+fn public_blob_length_is_165() {
+    // v16 public blob is 165 bytes (4 schema + 32 ctx_hash + 32 nonce
+    // + 32 enroll_nullifier + 65 issuer_pk). v16 (remove the passkey)
+    // dropped the per-app `nullifier` and the `enroll_commit` output.
+    assert_eq!(build_valid_public_blob().len(), 165);
 }
 
 /// Stub Ligero parameters good enough to exercise the constructor's

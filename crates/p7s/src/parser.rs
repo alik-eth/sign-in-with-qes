@@ -420,15 +420,9 @@ pub(crate) fn locate_offsets(p7s: &[u8]) -> Result<(P7sOffsets, [u8; 65]), P7sEr
     let (json_timestamp_start_rel, json_timestamp_len) =
         locator::locate_integer_field(json_bytes, b"timestamp")
             .ok_or(P7sError::JsonFieldMissing("timestamp"))?;
-    // v12 (Plan 1, 2026-04-27) — `holder_seed_commit`: 64 lowercase
-    // hex chars (32 raw bytes) embedded in the binding JSON. The
-    // circuit's invariant 13 binds it to `enroll_commit_target =
-    // SHA-256(0x03 || holder_seed)`. v11 fixtures lack the field —
-    // we surface a clean `JsonFieldMissing` instead of building a
-    // witness that would fail at prove time.
-    let (json_holder_seed_commit_start_rel, json_holder_seed_commit_len) =
-        locator::locate_hex_field(json_bytes, b"holder_seed_commit", 64)
-            .ok_or(P7sError::JsonFieldMissing("holder_seed_commit"))?;
+    // v16 (remove the passkey): the `holder_seed_commit` JSON field is
+    // gone — the binding JSON now carries exactly 4 fields (`nonce`,
+    // `context`, `declaration`, `timestamp`).
 
     Ok((P7sOffsets {
         signed_content_start,
@@ -460,9 +454,6 @@ pub(crate) fn locate_offsets(p7s: &[u8]) -> Result<(P7sOffsets, [u8; 65]), P7sEr
         json_declaration_len,
         json_timestamp_start: signed_content_start + json_timestamp_start_rel,
         json_timestamp_len,
-        json_holder_seed_commit_start: signed_content_start
-            + json_holder_seed_commit_start_rel,
-        json_holder_seed_commit_len,
     }, issuer_pk))
 }
 

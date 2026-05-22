@@ -28,9 +28,6 @@ use std::path::PathBuf;
 
 use p7s::build_witness;
 
-/// Holder seed pinned in every v14 fixture generator.
-const HOLDER_SEED: [u8; 32] = [0x42; 32];
-
 /// The committed KAT — independently derived (see file header).
 const KAT_JSON: &str = include_str!("../fixtures/kat-subject-serial-v14.json");
 
@@ -72,7 +69,7 @@ fn p7s_parser_matches_independent_openssl_kat() {
         let bytes = std::fs::read(&path)
             .unwrap_or_else(|e| panic!("read fixture {path:?}: {e}"));
 
-        let witness = build_witness(&bytes, b"0x", HOLDER_SEED)
+        let witness = build_witness(&bytes, b"0x")
             .unwrap_or_else(|e| panic!("build_witness must accept {}: {e}", v.fixture));
 
         let off = &witness.offsets;

@@ -9,13 +9,13 @@
 //! Any change here must be matched in both the C++ source and the
 //! pre-compiled circuit. Treat as a frozen ABI surface.
 
-/// Wire-format schema version baked into both blobs. v15 (combined
-/// schema migration) is a hard fork over v14: it swaps the declaration
-/// phrase for a Terms-of-Service / Privacy-Policy acceptance statement
-/// and removes the holder `pk` field entirely — from the blob schema,
-/// the hash-circuit public inputs, and the witness blob. Hard fork —
-/// v14 and v15 blobs are mutually rejected at the parser version gate.
-pub const BLOB_SCHEMA_VERSION: u32 = 15;
+/// Wire-format schema version baked into both blobs. v16 (remove the
+/// passkey) is a hard fork over v15: it removes `holder_seed`, the
+/// per-app `nullifier`, the `enroll_commit` output, and the
+/// `holder_seed_commit` binding-JSON field — from the blob schema, the
+/// hash-circuit public inputs, and the witness blob. Hard fork — v15
+/// and v16 blobs are mutually rejected at the parser version gate.
+pub const BLOB_SCHEMA_VERSION: u32 = 16;
 
 // ---- signed_content / context bounds ----
 
@@ -37,12 +37,6 @@ pub const PK_BYTES: usize = 65;
 pub const NONCE_BYTES: usize = 32;
 /// Nonce serialized as lowercase hex (2 chars per byte).
 pub const NONCE_HEX_LEN: usize = 64;
-
-/// `holder_seed_commit` JSON field is a 32-byte SHA-256 digest
-/// serialized as 64 lowercase hex characters in the binding JSON.
-pub const HOLDER_SEED_COMMIT_HEX_LEN: usize = 64;
-/// Decoded `holder_seed_commit` length in bytes.
-pub const HOLDER_SEED_COMMIT_BYTES: usize = 32;
 
 // ---- SHA-256 / digest bounds ----
 
@@ -100,20 +94,12 @@ pub const SUBJECT_SN_ANCHOR_LEN: usize = 9;
 /// actual value length `L`, which lives in anchor byte 8.
 pub const SUBJECT_SN_WINDOW_LEN: usize = SUBJECT_SN_ANCHOR_LEN + STABLE_ID_MAX_LEN;
 
-// ---- v12 nullifier / enroll outputs ----
+// ---- enroll output ----
 
-/// `nullifier` public output length (SHA-256).
-pub const NULLIFIER_LEN: usize = 32;
-/// `enroll_commit` public output length (SHA-256).
-pub const ENROLL_COMMIT_LEN: usize = 32;
-/// `enroll_nullifier` public output length (SHA-256).
+/// `enroll_nullifier` public output length (SHA-256). v16 (remove the
+/// passkey) dropped the per-app `nullifier` and the `enroll_commit`
+/// output; the enroll nullifier — the account anchor — stays.
 pub const ENROLL_NULLIFIER_LEN: usize = 32;
-
-// ---- v12 holder secret ----
-
-/// Private holder secret. 32 bytes. Path A derives from
-/// deterministic-ECDSA wallet signature; Path B from TEE-ECDH.
-pub const HOLDER_SEED_LEN: usize = 32;
 
 // ---- declaration whitelist ----
 
@@ -142,17 +128,14 @@ pub const ECDSA_SCALAR_LEN: usize = 32;
 /// `kHashPubNonce = kNonceBytes * 8`.
 pub const NONCE_PUB_BITS: usize = NONCE_BYTES * 8;
 
-/// Pre-MAC public-input wire count for the HASH circuit (1281, v15).
+/// Pre-MAC public-input wire count for the HASH circuit (769, v16).
 /// Equal to: 1 (const) + 256 (context_hash) + 256 (nonce) + 256
-/// (nullifier) + 256 (enroll_commit) + 256 (enroll_nullifier).
-/// v15 (combined schema migration) dropped the 520-wire holder `pk`
-/// region — the hash circuit no longer binds the holder public key.
-/// Mirrors C++ `kHashPubPreMac`.
+/// (enroll_nullifier). v16 (remove the passkey) dropped the two
+/// 256-wire regions for the per-app `nullifier` and the `enroll_commit`
+/// output. Mirrors C++ `kHashPubPreMac`.
 pub const HASH_PUB_PRE_MAC: usize = 1
     + 256
     + NONCE_PUB_BITS
-    + 256
-    + 256
     + 256;
 
 /// Number of MAC values bound across the hash + sig field split
@@ -166,8 +149,8 @@ pub const TOTAL_MAC_VALUES: usize = 8;
 /// `kHashMacInputWires = kTotalMacValues + 1`.
 pub const HASH_MAC_INPUT_WIRES: usize = TOTAL_MAC_VALUES + 1;
 
-/// Total HASH-circuit public inputs = pre-MAC + MAC region (1290, v15).
-/// Mirrors C++ `static_assert(kHashPubTotal == 1290)`.
+/// Total HASH-circuit public inputs = pre-MAC + MAC region (778, v16).
+/// Mirrors C++ `static_assert(kHashPubTotal == 778)`.
 pub const HASH_PUB_TOTAL: usize = HASH_PUB_PRE_MAC + HASH_MAC_INPUT_WIRES;
 
 /// SIG-circuit const-1 wire count (auto-allocated wire 0).
@@ -212,26 +195,22 @@ use crate::fields::{FieldElement, field2_128::Field2_128, fieldp256::FieldP256};
 
 use super::public_inputs::ParsedPublic;
 
-/// Hash-circuit public-input layout (Field2_128, kHashPubTotal = 1290 wires, v15).
+/// Hash-circuit public-input layout (Field2_128, kHashPubTotal = 778 wires, v16).
 ///
 ///   [0]                              = const 1 (`Fs.one()`)
 ///   [1 .. 1 + 256)                   = context_hash v256 (push_target order)
 ///   [257 .. 257 + 256)               = nonce_bytes (32 × v8, LSB-first per byte)
-///   [513 .. 513 + 256)               = nullifier (push_target order)
-///   [769 .. 769 + 256)               = enroll_commit (push_target order)
-///   [1025 .. 1025 + 256)             = enroll_nullifier (push_target order)
-///   [1281 .. 1281 + 8)               = mac values (8 native EltW)
-///   [1289]                           = av (native EltW)
+///   [513 .. 513 + 256)               = enroll_nullifier (push_target order)
+///   [769 .. 769 + 8)                 = mac values (8 native EltW)
+///   [777]                            = av (native EltW)
 ///
-/// v15 (combined schema migration) removed the 520-wire holder `pk`
-/// region that v14 placed at [257..777]; the hash circuit no longer
-/// binds the holder public key.
+/// v16 (remove the passkey) removed the two 256-wire regions v15 placed
+/// at [513..769] (nullifier) and [769..1025] (enroll_commit); the hash
+/// circuit no longer binds a passkey-derived secret.
 pub(crate) struct SplitHashStatement<'a> {
     pub implicit_one: &'a mut Field2_128,
     pub context_hash: &'a mut [Field2_128; 256],
     pub nonce: &'a mut [Field2_128; NONCE_PUB_BITS],
-    pub nullifier: &'a mut [Field2_128; 256],
-    pub enroll_commit: &'a mut [Field2_128; 256],
     pub enroll_nullifier: &'a mut [Field2_128; 256],
     /// 8 mac values + av, native EltW each (filled post-commit).
     pub mac_region: &'a mut [Field2_128; HASH_MAC_INPUT_WIRES],
@@ -251,8 +230,6 @@ pub(crate) fn split_hash_statement(slice: &mut [Field2_128]) -> SplitHashStateme
     let (implicit_one, rest) = slice.split_first_mut().unwrap();
     let (context_hash, rest) = rest.split_at_mut(256);
     let (nonce, rest) = rest.split_at_mut(NONCE_PUB_BITS);
-    let (nullifier, rest) = rest.split_at_mut(256);
-    let (enroll_commit, rest) = rest.split_at_mut(256);
     let (enroll_nullifier, rest) = rest.split_at_mut(256);
     let (mac_region, rest) = rest.split_at_mut(HASH_MAC_INPUT_WIRES);
     assert!(rest.is_empty());
@@ -261,8 +238,6 @@ pub(crate) fn split_hash_statement(slice: &mut [Field2_128]) -> SplitHashStateme
         implicit_one,
         context_hash: context_hash.try_into().unwrap(),
         nonce: nonce.try_into().unwrap(),
-        nullifier: nullifier.try_into().unwrap(),
-        enroll_commit: enroll_commit.try_into().unwrap(),
         enroll_nullifier: enroll_nullifier.try_into().unwrap(),
         mac_region: mac_region.try_into().unwrap(),
     }
@@ -322,8 +297,6 @@ pub(crate) fn fill_hash_public_pre_mac(view: &mut SplitHashStatement<'_>, pub_: 
     *view.implicit_one = Field2_128::ONE;
     push_target_be(view.context_hash, &pub_.context_hash);
     push_bytes_lsb_first(view.nonce, &pub_.nonce);
-    push_target_be(view.nullifier, &pub_.nullifier);
-    push_target_be(view.enroll_commit, &pub_.enroll_commit);
     push_target_be(view.enroll_nullifier, &pub_.enroll_nullifier);
 }
 
@@ -500,8 +473,6 @@ mod tests {
         ParsedPublic {
             context_hash: [0xAB; 32],
             nonce: [0xCD; NONCE_BYTES],
-            nullifier: [0x11; NULLIFIER_LEN],
-            enroll_commit: [0x22; ENROLL_COMMIT_LEN],
             enroll_nullifier: [0x33; ENROLL_NULLIFIER_LEN],
             issuer_pk,
         }
@@ -509,12 +480,13 @@ mod tests {
 
     #[test]
     fn hash_pub_total_matches_cpp_constant() {
-        // v15 combined schema migration: the 520-wire holder `pk`
-        // region is gone. Mirrors `static_assert(kHashPubTotal == 1290)`.
-        assert_eq!(HASH_PUB_TOTAL, 1290);
-        assert_eq!(HASH_PUB_PRE_MAC, 1281);
+        // v16 (remove the passkey): the two 256-wire regions for the
+        // per-app `nullifier` and `enroll_commit` are gone. Mirrors
+        // `static_assert(kHashPubTotal == 778)`.
+        assert_eq!(HASH_PUB_TOTAL, 778);
+        assert_eq!(HASH_PUB_PRE_MAC, 769);
         assert_eq!(HASH_MAC_INPUT_WIRES, 9);
-        assert_eq!(HASH_MAC_INDEX, 1281);
+        assert_eq!(HASH_MAC_INDEX, 769);
     }
 
     #[test]
@@ -575,10 +547,10 @@ mod tests {
 
     #[test]
     fn fill_hash_public_pre_mac_nonce_byte_bit_ordering() {
-        // v15 (combined schema migration): the holder `pk` region is
-        // gone; nonce byte 0 now controls wires [257..265) — directly
-        // after context_hash. 0x55 = 0b0101_0101 → LSB-first:
-        // 1,0,1,0,1,0,1,0.
+        // nonce byte 0 controls wires [257..265) — directly after
+        // context_hash (unchanged by v16; the passkey regions that v15
+        // placed after nonce are gone, not the nonce itself).
+        // 0x55 = 0b0101_0101 → LSB-first: 1,0,1,0,1,0,1,0.
         let mut pub_ = dummy_public();
         pub_.nonce = [0; NONCE_BYTES];
         pub_.nonce[0] = 0x55;

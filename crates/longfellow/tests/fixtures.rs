@@ -264,20 +264,15 @@ fn mdoc_v6_v7_witness_metadata_json_parses() {
 // consume — round-trip verifies my parser shipped in #71 actually
 // accepts production-shape bytes from the existing Rust host pipeline.
 //
-// Single-source coverage: the v12 blob format is fully determined by
-// (qkb_source, holder_seed, context_bytes). The workspace currently
-// has only ONE v12-shape `.qkb.p7s` source (testanchor-a) with a
-// hardcoded `holder_seed_commit` valid only for `holder_seed = [0x42;
-// 32]`. The binding JSON's `context` is also hardcoded ("0x"), so
-// `compute_outputs` rejects mismatching context. Net result: one valid
-// (witness, public) blob triplet from this source. Multi-fixture
-// coverage requires extending `gen_v12_fixture` in zk-eidas-p7s to
-// produce additional v12-shape sources with varying holder_seed /
-// stable_id / timestamp — separate task; #97 ships the one canonical
-// pair plus parser-roundtrip verification.
+// Single-source coverage: the v16 blob format is fully determined by
+// (qkb_source, context_bytes). The workspace currently has only ONE
+// v16-shape `.qkb.p7s` source (testanchor-a). The binding JSON's
+// `context` is hardcoded ("0x"), so `compute_outputs` rejects
+// mismatching context. Net result: one valid (witness, public) blob
+// triplet from this source.
 
 #[test]
-fn v12_witness_blob_parses_via_p7s_zk_parser() {
+fn v16_witness_blob_parses_via_p7s_zk_parser() {
     let path = fixture_path("p7s/blobs/testanchor_a_v12_witness.bin");
     let bytes =
         std::fs::read(&path).unwrap_or_else(|e| panic!("read v12 witness blob {path:?}: {e}"));
@@ -289,49 +284,32 @@ fn v12_witness_blob_parses_via_p7s_zk_parser() {
     );
 
     let parsed = parse_witness_blob(&bytes)
-        .unwrap_or_else(|e| panic!("v12 witness blob must round-trip parse: {e}"));
+        .unwrap_or_else(|e| panic!("v16 witness blob must round-trip parse: {e}"));
 
-    // Pinned via `gen_v12_fixture.rs`'s deterministic seeds: holder_seed
-    // = [0x42; 32], context = "0x".
-    assert_eq!(
-        parsed.holder_seed,
-        [0x42u8; 32],
-        "holder_seed mismatch — fixture regenerated with different seed?"
-    );
+    // Pinned via `gen_v12_fixture.rs`'s deterministic seeds: context = "0x".
     assert_eq!(parsed.context_len, 2, "context bytes are b\"0x\" → len 2");
     assert!(parsed.cert_tbs_len > 0, "cert_tbs must have content");
     assert!(parsed.signed_attrs_len > 0, "signed_attrs must have content");
 }
 
 #[test]
-fn v12_public_blob_parses_via_p7s_zk_parser() {
+fn v16_public_blob_parses_via_p7s_zk_parser() {
     let path = fixture_path("p7s/blobs/testanchor_a_v12_public.bin");
     let bytes =
         std::fs::read(&path).unwrap_or_else(|e| panic!("read v12 public blob {path:?}: {e}"));
     assert_eq!(
         bytes.len(),
-        229,
-        "v15 public blob is exactly 229 bytes (4 schema + 32 ctx_hash + 32 nonce + 32 nullifier + 32 enroll_commit + 32 enroll_nullifier + 65 issuer_pk)"
+        165,
+        "v16 public blob is exactly 165 bytes (4 schema + 32 ctx_hash + 32 nonce + 32 enroll_nullifier + 65 issuer_pk)"
     );
 
     let parsed = parse_public_blob(&bytes)
-        .unwrap_or_else(|e| panic!("v15 public blob must round-trip parse: {e}"));
+        .unwrap_or_else(|e| panic!("v16 public blob must round-trip parse: {e}"));
 
     assert_eq!(parsed.issuer_pk[0], 0x04, "issuer_pk SEC1 tag");
-    // The public blob's nullifier / enroll_commit / enroll_nullifier are
-    // SHA-256 outputs derived from holder_seed + stable_id + context;
-    // they're non-zero by virtue of SHA-256's output distribution. Pin
-    // their non-zeroness as a sanity check.
-    assert_ne!(
-        parsed.nullifier,
-        [0u8; 32],
-        "nullifier should not be all-zero"
-    );
-    assert_ne!(
-        parsed.enroll_commit,
-        [0u8; 32],
-        "enroll_commit should not be all-zero"
-    );
+    // The public blob's enroll_nullifier is a SHA-256 output derived
+    // from stable_id; non-zero by virtue of SHA-256's output
+    // distribution. Pin its non-zeroness as a sanity check.
     assert_ne!(
         parsed.enroll_nullifier,
         [0u8; 32],
@@ -340,12 +318,13 @@ fn v12_public_blob_parses_via_p7s_zk_parser() {
 }
 
 #[test]
-fn v12_blob_pair_cross_consistent() {
-    // Cross-check: the witness blob's holder_seed + stable_id uniquely
-    // determine enroll_commit and enroll_nullifier in the public blob
-    // (per `enroll_commit_v12` / `enroll_nullifier_v12` definitions
-    // in zk-eidas-p7s::lib). Verify the relationship holds against the
-    // committed pair.
+fn v16_blob_pair_cross_consistent() {
+    // Cross-check: the witness blob's stable_id (the X.520 serialNumber
+    // value inside cert_tbs) uniquely determines `enroll_nullifier` in
+    // the public blob, per the v13 preimage
+    // `SHA-256(0x02 || stable_id || "zk-eidas-enroll!")`. v16 (remove
+    // the passkey) dropped the `holder_seed`-derived `enroll_commit`
+    // cross-check.
     use sha2::{Digest, Sha256};
 
     let wit = std::fs::read(fixture_path("p7s/blobs/testanchor_a_v12_witness.bin")).unwrap();
@@ -354,14 +333,22 @@ fn v12_blob_pair_cross_consistent() {
     let parsed_w = parse_witness_blob(&wit).unwrap();
     let parsed_p = parse_public_blob(&pub_).unwrap();
 
-    // enroll_commit = SHA-256(0x03 || holder_seed[32]).
+    // Extract the variable-length stable_id from cert_tbs: the 9-byte
+    // X.520 serialNumber DER anchor sits at `subject_sn_offset_in_tbs`,
+    // its length byte `L` in anchor byte 8, the value the L bytes after.
+    let off = parsed_w.subject_sn_offset_in_tbs as usize;
+    let l = parsed_w.cert_tbs[off + 8] as usize;
+    let stable_id = &parsed_w.cert_tbs[off + 9..off + 9 + l];
+
+    // enroll_nullifier = SHA-256(0x02 || stable_id || "zk-eidas-enroll!").
     let mut hasher = Sha256::new();
-    hasher.update([0x03u8]);
-    hasher.update(parsed_w.holder_seed);
-    let expected_enroll_commit: [u8; 32] = hasher.finalize().into();
+    hasher.update([0x02u8]);
+    hasher.update(stable_id);
+    hasher.update(b"zk-eidas-enroll!");
+    let expected_enroll_nullifier: [u8; 32] = hasher.finalize().into();
     assert_eq!(
-        parsed_p.enroll_commit, expected_enroll_commit,
-        "enroll_commit must equal SHA-256(0x03 || holder_seed)"
+        parsed_p.enroll_nullifier, expected_enroll_nullifier,
+        "enroll_nullifier must equal SHA-256(0x02 || stable_id || ENROLL_DOMAIN_SEP)"
     );
 }
 

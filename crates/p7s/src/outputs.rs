@@ -1,5 +1,4 @@
-//! Derivation of the public outputs (pk, nullifier, binding_hash, nonce)
-//! from a parsed witness.
+//! Derivation of the public outputs (binding_hash, nonce) from a parsed witness.
 
 use sha2::{Digest, Sha256};
 
@@ -8,34 +7,11 @@ use crate::{P7sError, P7sPublicOutputs, P7sWitness};
 // v12 (Plan 1, 2026-04-27) — domain-separation tags and ASCII enroll
 // separator. Mirror of the constants in `p7s-circuit::witness`;
 // duplicated here so this crate doesn't depend on its consumer. Any
-// drift trips the circuit-side KAT once vendor v12 lands.
-const DS_TAG_PER_APP_NULLIFIER: u8 = 0x01;
+// drift trips the circuit-side KAT once vendor v12 lands. v16 (remove
+// the passkey) dropped the per-app-nullifier and enroll-commit tags
+// along with `holder_seed`; only the enroll-nullifier tag remains.
 const DS_TAG_ENROLL_NULLIFIER: u8 = 0x02;
-const DS_TAG_ENROLL_COMMIT: u8 = 0x03;
 const ENROLL_DOMAIN_SEP: &[u8; 16] = b"zk-eidas-enroll!";
-
-/// v12 per-app nullifier:
-///   `SHA-256(0x01 || holder_seed[32] || context_hash[32])`
-/// Replaces the v11 formula `SHA-256(stable_id || context)`. The
-/// circuit's rewritten invariant 7 enforces this byte-for-byte.
-pub fn nullifier_v12(holder_seed: &[u8; 32], context_hash: &[u8; 32]) -> [u8; 32] {
-    let mut h = Sha256::new();
-    h.update([DS_TAG_PER_APP_NULLIFIER]);
-    h.update(holder_seed);
-    h.update(context_hash);
-    h.finalize().into()
-}
-
-/// v12 enrollment commitment:
-///   `SHA-256(0x03 || holder_seed[32])`
-/// Public output of invariant 14; equal to the `holder_seed_commit`
-/// hex value embedded in the binding JSON (asserted by invariant 13).
-pub fn enroll_commit_v12(holder_seed: &[u8; 32]) -> [u8; 32] {
-    let mut h = Sha256::new();
-    h.update([DS_TAG_ENROLL_COMMIT]);
-    h.update(holder_seed);
-    h.finalize().into()
-}
 
 /// v13 enrollment nullifier (Task #37) — variable-length stable-ID:
 ///   `SHA-256(0x02 || stable_id[0..L] || ENROLL_DOMAIN_SEP[16])`
@@ -86,17 +62,10 @@ pub fn compute_outputs(witness: &P7sWitness) -> Result<P7sPublicOutputs, P7sErro
         });
     }
 
-    // nullifier = SHA-256(stable_id || context)
-    let mut h = Sha256::new();
-    h.update(stable_id);
-    h.update(&witness.context);
-    let nullifier: [u8; 32] = h.finalize().into();
-
     // binding_hash = SHA-256(stable_id)
     let binding_hash: [u8; 32] = Sha256::digest(stable_id).into();
 
     Ok(P7sPublicOutputs {
-        nullifier,
         binding_hash,
         nonce,
     })
@@ -131,28 +100,6 @@ fn hex_digit(b: u8) -> Result<u8, P7sError> {
 #[cfg(test)]
 mod v12_outputs_tests {
     use super::*;
-
-    #[test]
-    fn nullifier_v12_kat() {
-        let seed: [u8; 32] = [0x42; 32];
-        let ctx: [u8; 32] = [0x99; 32];
-        let mut h = Sha256::new();
-        h.update([0x01]);
-        h.update(seed);
-        h.update(ctx);
-        let expected: [u8; 32] = h.finalize().into();
-        assert_eq!(nullifier_v12(&seed, &ctx), expected);
-    }
-
-    #[test]
-    fn enroll_commit_v12_kat() {
-        let seed: [u8; 32] = [0x42; 32];
-        let mut h = Sha256::new();
-        h.update([0x03]);
-        h.update(seed);
-        let expected: [u8; 32] = h.finalize().into();
-        assert_eq!(enroll_commit_v12(&seed), expected);
-    }
 
     #[test]
     fn enroll_nullifier_v12_kat() {

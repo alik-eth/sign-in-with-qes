@@ -171,19 +171,9 @@ pub fn parse_witness_blob(blob: &[u8]) -> Result<ParsedWitness, anyhow::Error> {
         return Err(anyhow!("witness: json_declaration_offset out of range"));
     }
 
-    // v12 invariant 13 — holder_seed_commit hex offset + 64 raw chars.
-    let json_holder_seed_commit_offset = r
-        .read_u32_le()
-        .context("witness: json_holder_seed_commit_offset")?;
-    if (json_holder_seed_commit_offset as usize) > MAX_SIGNED_CONTENT - HOLDER_SEED_COMMIT_HEX_LEN
-    {
-        return Err(anyhow!(
-            "witness: json_holder_seed_commit_offset out of range"
-        ));
-    }
-    let holder_seed_commit_hex = r
-        .read_array::<HOLDER_SEED_COMMIT_HEX_LEN>()
-        .context("witness: holder_seed_commit_hex")?;
+    // v16 (remove the passkey): the witness blob no longer carries
+    // `json_holder_seed_commit_offset` / `holder_seed_commit_hex` — the
+    // `holder_seed_commit` JSON field was removed from the schema.
 
     let message_digest = r
         .read_array::<MESSAGE_DIGEST_LEN>()
@@ -357,10 +347,8 @@ pub fn parse_witness_blob(blob: &[u8]) -> Result<ParsedWitness, anyhow::Error> {
         }
     }
 
-    // v12 holder_seed at the tail.
-    let holder_seed = r
-        .read_array::<HOLDER_SEED_LEN>()
-        .context("witness: holder_seed")?;
+    // v16 (remove the passkey): no trailing `holder_seed` — the
+    // passkey-derived secret was removed from the witness blob.
 
     if r.remaining() != 0 {
         return Err(anyhow!(
@@ -378,8 +366,6 @@ pub fn parse_witness_blob(blob: &[u8]) -> Result<ParsedWitness, anyhow::Error> {
         nonce_hex,
         json_context_offset,
         json_declaration_offset,
-        json_holder_seed_commit_offset,
-        holder_seed_commit_hex,
         message_digest,
         cert_tbs_len,
         cert_tbs_spki_offset,
@@ -393,7 +379,6 @@ pub fn parse_witness_blob(blob: &[u8]) -> Result<ParsedWitness, anyhow::Error> {
         content_sig_s,
         subject_sn_offset_in_tbs,
         subject_dn_start_offset_in_tbs,
-        holder_seed,
     })
 }
 
@@ -416,12 +401,9 @@ pub fn parse_public_blob(blob: &[u8]) -> Result<ParsedPublic, anyhow::Error> {
 
     let context_hash = r.read_array::<32>().context("public: context_hash")?;
     // v15 (combined schema migration): no holder `pk` — removed from
-    // the public blob schema.
+    // the public blob schema. v16 (remove the passkey): no per-app
+    // `nullifier` and no `enroll_commit` either.
     let nonce = r.read_array::<NONCE_BYTES>().context("public: nonce")?;
-    let nullifier = r.read_array::<NULLIFIER_LEN>().context("public: nullifier")?;
-    let enroll_commit = r
-        .read_array::<ENROLL_COMMIT_LEN>()
-        .context("public: enroll_commit")?;
     let enroll_nullifier = r
         .read_array::<ENROLL_NULLIFIER_LEN>()
         .context("public: enroll_nullifier")?;
@@ -446,8 +428,6 @@ pub fn parse_public_blob(blob: &[u8]) -> Result<ParsedPublic, anyhow::Error> {
     Ok(ParsedPublic {
         context_hash,
         nonce,
-        nullifier,
-        enroll_commit,
         enroll_nullifier,
         issuer_pk,
     })

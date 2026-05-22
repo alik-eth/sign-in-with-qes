@@ -7,38 +7,36 @@
 //! prover consumes:
 //!
 //!   * the **witness blob** — the private input (raw `signed_content`,
-//!     `cert_tbs`, `signedAttrs`, the two ECDSA `(r, s)` pairs, the
-//!     `holder_seed`, and every byte offset the circuit's structural
-//!     parser walks);
+//!     `cert_tbs`, `signedAttrs`, the two ECDSA `(r, s)` pairs, and
+//!     every byte offset the circuit's structural parser walks);
 //!   * the **public blob** — the statement the verifier checks the
-//!     proof against (`context_hash`, `pk`, `nonce`, `nullifier`,
-//!     `enroll_commit`, `enroll_nullifier`, `trust_anchor_index`).
+//!     proof against (`context_hash`, `nonce`, `enroll_nullifier`,
+//!     `issuer_pk`).
 //!
 //! The wire layout is a **frozen ABI** baked into the pre-compiled p7s
 //! circuit. Every constant below mirrors `longfellow`'s
 //! `p7s_zk::layout`; any drift is regression-pinned byte-for-byte by
 //! the golden-blob KAT in
-//! `crates/longfellow/tests/p7s_v15_blob_kat.rs`.
+//! `crates/longfellow/tests/p7s_v16_blob_kat.rs`.
 
 use sha2::{Digest, Sha256};
 
 use crate::{outputs, P7sError, P7sWitness};
 
-// ── Frozen v15 blob ABI (mirror of longfellow `p7s_zk::layout`) ──────
+// ── Frozen v16 blob ABI (mirror of longfellow `p7s_zk::layout`) ──────
 // Any change here MUST be matched in longfellow's `layout.rs` and the
 // pre-compiled circuit; the golden-blob KAT fails on drift.
 
-/// Wire-format schema version baked into both blobs (v15 — combined
-/// schema migration: declaration-phrase swap + holder `pk` removal).
-const BLOB_SCHEMA_VERSION: u32 = 15;
+/// Wire-format schema version baked into both blobs (v16 — remove the
+/// passkey: `holder_seed`, the per-app `nullifier`, the `enroll_commit`
+/// output, and the `holder_seed_commit` binding-JSON field are gone).
+const BLOB_SCHEMA_VERSION: u32 = 16;
 /// Padded `context_bytes` length.
 const CONTEXT_MAX_BYTES: usize = 32;
 /// Padded `signed_content` length.
 const MAX_SIGNED_CONTENT: usize = 1024;
 /// `nonce` JSON field, lowercase hex (32 bytes × 2).
 const NONCE_HEX_LEN: usize = 64;
-/// `holder_seed_commit` JSON field, lowercase hex (32 bytes × 2).
-const HOLDER_SEED_COMMIT_HEX_LEN: usize = 64;
 /// Padded `cert_tbs` length (32 SHA blocks × 64).
 const CERT_TBS_MAX_BYTES: usize = 2048;
 /// Padded `signedAttrs` length (24 SHA blocks × 64).
@@ -46,25 +44,29 @@ const SIGNED_ATTRS_MAX_BYTES: usize = 1536;
 /// Decoded freshness nonce length.
 const NONCE_BYTES: usize = 32;
 
-/// Serialized witness-blob length (v15). Equal to the sum of every
-/// field the Longfellow `parse_witness_blob` reads. v15 dropped the
-/// 4-byte `json_pk_offset` and the 130-byte `pk_hex` (5146 → 5012).
-pub const WITNESS_BLOB_LEN: usize = 5012;
-/// Serialized public-blob length (v15). v15 dropped the 65-byte holder
-/// `pk` (294 → 229).
-pub const PUBLIC_BLOB_LEN: usize = 229;
+/// Serialized witness-blob length (v16). Equal to the sum of every
+/// field the Longfellow `parse_witness_blob` reads. v16 dropped the
+/// 4-byte `json_holder_seed_commit_offset`, the 64-byte
+/// `holder_seed_commit_hex`, and the 32-byte `holder_seed`
+/// (5012 → 4912).
+pub const WITNESS_BLOB_LEN: usize = 4912;
+/// Serialized public-blob length (v16): `4 schema | 32 context_hash |
+/// 32 nonce | 32 enroll_nullifier | 65 issuer_pk`. v16 dropped the
+/// 32-byte `nullifier` and the 32-byte `enroll_commit` (229 → 165).
+pub const PUBLIC_BLOB_LEN: usize = 165;
 
 /// Serialize a parsed [`P7sWitness`] into the `(witness_blob,
-/// public_blob)` byte pair the Longfellow p7s v15 prover consumes.
+/// public_blob)` byte pair the Longfellow p7s v16 prover consumes.
 ///
-/// `to_v15_blobs` is purely a re-layout: it slices witnessed byte
+/// `to_v16_blobs` is purely a re-layout: it slices witnessed byte
 /// ranges out of `witness.p7s_bytes`, translates the absolute offsets
 /// into the circuit's relative form, DER-decodes the two ECDSA
 /// signatures into raw `(r, s)` scalars, and hashes `signed_content` /
 /// `context` for the digests the public statement carries. The public
 /// blob also carries the host-extracted `issuer_pk` (v14 off-circuit
-/// anchor redesign). v15 (combined schema migration) drops the holder
-/// `pk` field entirely. It performs **no** cryptographic verification —
+/// anchor redesign). v16 (remove the passkey) drops the `holder_seed`
+/// witness and the per-app `nullifier` / `enroll_commit` public
+/// outputs. It performs **no** cryptographic verification —
 /// `build_witness` already validated the credential.
 ///
 /// # Errors
@@ -72,7 +74,7 @@ pub const PUBLIC_BLOB_LEN: usize = 229;
 /// p7s bytes or a fixed-size field overflows its frozen circuit bound,
 /// and [`P7sError::BadSignature`] if either ECDSA signature fails to
 /// DER-decode.
-pub fn to_v15_blobs(witness: &P7sWitness) -> Result<(Vec<u8>, Vec<u8>), P7sError> {
+pub fn to_v16_blobs(witness: &P7sWitness) -> Result<(Vec<u8>, Vec<u8>), P7sError> {
     let p7s = &witness.p7s_bytes;
     let o = &witness.offsets;
 
@@ -81,30 +83,18 @@ pub fn to_v15_blobs(witness: &P7sWitness) -> Result<(Vec<u8>, Vec<u8>), P7sError
     let cert_tbs = slice(p7s, o.cert_tbs_start, o.cert_tbs_len, "cert_tbs")?;
     let signed_attrs = slice(p7s, o.signed_attrs_start, o.signed_attrs_len, "signed_attrs")?;
     let nonce_hex = slice(p7s, o.json_nonce_start, o.json_nonce_len, "json_nonce")?;
-    let hsc_hex = slice(
-        p7s,
-        o.json_holder_seed_commit_start,
-        o.json_holder_seed_commit_len,
-        "json_holder_seed_commit",
-    )?;
     let cert_sig_der = slice(p7s, o.cert_sig_start, o.cert_sig_len, "cert_sig")?;
     let content_sig_der = slice(p7s, o.content_sig_start, o.content_sig_len, "content_sig")?;
     let stable_id = slice(p7s, o.subject_sn_start, o.subject_sn_len, "subject_sn")?;
 
     // Exact-length JSON hex fields the circuit hard-codes.
     expect_len(nonce_hex.len(), NONCE_HEX_LEN, "json_nonce hex")?;
-    expect_len(hsc_hex.len(), HOLDER_SEED_COMMIT_HEX_LEN, "json_holder_seed_commit hex")?;
 
     // Absolute → circuit-relative offsets (all relative to signed_content).
     let json_nonce_offset = rel(o.json_nonce_start, o.signed_content_start, "json_nonce")?;
     let json_context_offset = rel(o.json_context_start, o.signed_content_start, "json_context")?;
     let json_declaration_offset =
         rel(o.json_declaration_start, o.signed_content_start, "json_declaration")?;
-    let json_holder_seed_commit_offset = rel(
-        o.json_holder_seed_commit_start,
-        o.signed_content_start,
-        "json_holder_seed_commit",
-    )?;
 
     // ECDSA DER signatures → raw 32-byte big-endian (r, s) scalars.
     let (cert_sig_r, cert_sig_s) = ecdsa_rs(cert_sig_der, "cert signature DER decode failed")?;
@@ -122,13 +112,12 @@ pub fn to_v15_blobs(witness: &P7sWitness) -> Result<(Vec<u8>, Vec<u8>), P7sError
     w.extend_from_slice(&u32_of(signed_content.len(), "signed_content_len")?.to_le_bytes());
     w.extend_from_slice(&padded(signed_content, MAX_SIGNED_CONTENT, "signed_content")?);
     // v15 (combined schema migration): no `json_pk_offset` / `pk_hex` —
-    // the holder `pk` field was removed from the schema.
+    // the holder `pk` field was removed from the schema. v16 (remove
+    // the passkey): no `json_holder_seed_commit_offset` / hex either.
     w.extend_from_slice(&json_nonce_offset.to_le_bytes());
     w.extend_from_slice(nonce_hex);
     w.extend_from_slice(&json_context_offset.to_le_bytes());
     w.extend_from_slice(&json_declaration_offset.to_le_bytes());
-    w.extend_from_slice(&json_holder_seed_commit_offset.to_le_bytes());
-    w.extend_from_slice(hsc_hex);
     w.extend_from_slice(&message_digest);
     w.extend_from_slice(&u32_of(cert_tbs.len(), "cert_tbs_len")?.to_le_bytes());
     w.extend_from_slice(&u32_of(o.cert_tbs_spki_offset, "cert_tbs_spki_offset")?.to_le_bytes());
@@ -147,8 +136,8 @@ pub fn to_v15_blobs(witness: &P7sWitness) -> Result<(Vec<u8>, Vec<u8>), P7sError
         &u32_of(o.subject_dn_start_offset_in_tbs, "subject_dn_start_offset_in_tbs")?.to_le_bytes(),
     );
     // v14 (off-circuit anchor redesign): no `trust_anchor_index` — the
-    // prover reads the issuer pubkey from the public blob.
-    w.extend_from_slice(&witness.holder_seed);
+    // prover reads the issuer pubkey from the public blob. v16 (remove
+    // the passkey): no trailing `holder_seed` either.
     if w.len() != WITNESS_BLOB_LEN {
         return Err(blob_err(format!(
             "witness blob length {} != {WITNESS_BLOB_LEN}",
@@ -159,18 +148,15 @@ pub fn to_v15_blobs(witness: &P7sWitness) -> Result<(Vec<u8>, Vec<u8>), P7sError
     // ── public blob ──────────────────────────────────────────────────
     let context_hash: [u8; 32] = Sha256::digest(&witness.context).into();
     let nonce = decode_hex::<NONCE_BYTES>(nonce_hex, "json_nonce")?;
-    let nullifier = outputs::nullifier_v12(&witness.holder_seed, &context_hash);
-    let enroll_commit = outputs::enroll_commit_v12(&witness.holder_seed);
     let enroll_nullifier = outputs::enroll_nullifier_v13(stable_id);
 
     let mut p = Vec::with_capacity(PUBLIC_BLOB_LEN);
     p.extend_from_slice(&BLOB_SCHEMA_VERSION.to_le_bytes());
     p.extend_from_slice(&context_hash);
     // v15 (combined schema migration): no holder `pk` — removed from
-    // the public blob schema.
+    // the public blob schema. v16 (remove the passkey): no per-app
+    // `nullifier` and no `enroll_commit` either.
     p.extend_from_slice(&nonce);
-    p.extend_from_slice(&nullifier);
-    p.extend_from_slice(&enroll_commit);
     p.extend_from_slice(&enroll_nullifier);
     // v14 (off-circuit anchor redesign): the host-extracted issuer
     // public key (65-byte SEC1) replaces v13's `trust_anchor_index`.
@@ -325,22 +311,22 @@ mod tests {
     #[test]
     fn blob_length_constants_match_field_sums() {
         // Witness blob: every field the Longfellow `parse_witness_blob`
-        // reads (v15 — no `json_pk_offset` / `pk_hex`).
+        // reads (v16 — no `json_pk_offset` / `pk_hex`, no
+        // `json_holder_seed_commit_offset` / hex, no `holder_seed`).
         let witness = 4 + 4 + CONTEXT_MAX_BYTES
             + 4 + MAX_SIGNED_CONTENT
             + 4 + NONCE_HEX_LEN
-            + 4 + 4 + 4 + HOLDER_SEED_COMMIT_HEX_LEN
+            + 4 + 4 // context / declaration offsets
             + 32 // message_digest
             + 4 + 4 + CERT_TBS_MAX_BYTES
             + 32 + 32 // cert (r, s)
             + 4 + 4 + SIGNED_ATTRS_MAX_BYTES
             + 32 + 32 // content (r, s)
-            + 4 + 4 // sn / dn offsets
-            + 32; // holder_seed
+            + 4 + 4; // sn / dn offsets
         assert_eq!(witness, WITNESS_BLOB_LEN);
-        // Public blob (v15 — no holder `pk`; the trailing 65-byte
-        // issuer_pk stays).
-        let public = 4 + 32 + NONCE_BYTES + 32 + 32 + 32 + 65 /* issuer_pk */;
+        // Public blob (v16 — no holder `pk`, no per-app `nullifier`, no
+        // `enroll_commit`; the trailing 65-byte issuer_pk stays).
+        let public = 4 + 32 + NONCE_BYTES + 32 /* enroll_nullifier */ + 65 /* issuer_pk */;
         assert_eq!(public, PUBLIC_BLOB_LEN);
     }
 }

@@ -116,7 +116,7 @@ impl P7sProveResult {
         self.proof.clone()
     }
 
-    /// Canonical v15 public blob — the statement the server verifies
+    /// Canonical v16 public blob — the statement the server verifies
     /// the proof against (`crate::p7s_zk::verify_v12`).
     #[wasm_bindgen(getter)]
     pub fn public_blob(&self) -> Vec<u8> {
@@ -146,44 +146,31 @@ impl P7sProveResult {
 }
 
 /// Prove a real user `.p7s` (a CAdES QES document) with the Longfellow
-/// p7s v15 prover.
+/// p7s v16 prover.
 ///
 /// Unlike [`p7s_prove_v12_fixture`] — which proves an embedded fixture
 /// — this builds the witness from caller-supplied bytes: it parses the
-/// `.p7s` via the `p7s` crate, serializes the v15 witness/public blob
+/// `.p7s` via the `p7s` crate, serializes the v16 witness/public blob
 /// pair, runs the prover, and returns the proof alongside the public
 /// statement.
 ///
+/// v16 (remove the passkey) dropped the `holder_seed` argument — the
+/// schema no longer carries a passkey-derived secret.
+///
 /// @param {Uint8Array} p7s_bytes - Raw PKCS#7/CMS `.p7s` DER bytes.
-/// @param {Uint8Array} challenge - The verifier-chosen context the
-///   per-app nullifier is scoped to. Must equal the `context` field of
-///   the QES-signed binding JSON.
-/// @param {Uint8Array} holder_seed - The 32-byte holder secret whose
-///   `SHA-256(0x03 || holder_seed)` commitment is embedded in the
-///   binding JSON; cross-checked by `build_witness` before proving.
+/// @param {Uint8Array} challenge - The verifier-chosen context. Must
+///   equal the `context` field of the QES-signed binding JSON.
 /// @returns {P7sProveResult}
 #[wasm_bindgen(skip_jsdoc)]
-pub fn p7s_prove(
-    p7s_bytes: &[u8],
-    challenge: &[u8],
-    holder_seed: &[u8],
-) -> Result<P7sProveResult, JsError> {
-    // The holder seed is a fixed 32-byte secret.
-    let seed: [u8; 32] = holder_seed.try_into().map_err(|_| {
-        JsError::new(&format!(
-            "holder_seed must be exactly 32 bytes, got {}",
-            holder_seed.len()
-        ))
-    })?;
-
+pub fn p7s_prove(p7s_bytes: &[u8], challenge: &[u8]) -> Result<P7sProveResult, JsError> {
     // 1. Parse the `.p7s` and build the offsets-based witness. v14
     //    (off-circuit anchor redesign): the host parser extracts the
     //    issuer/root pubkey from the issuer cert in the p7s itself.
-    let witness = p7s::build_witness(p7s_bytes, challenge, seed)
+    let witness = p7s::build_witness(p7s_bytes, challenge)
         .map_err(|e| JsError::new(&format!("build_witness: {e}")))?;
 
-    // 2. Serialize the witness into the v15 witness/public blob pair.
-    let (witness_blob, public_blob) = p7s::to_v15_blobs(&witness)
+    // 2. Serialize the witness into the v16 witness/public blob pair.
+    let (witness_blob, public_blob) = p7s::to_v16_blobs(&witness)
         .map_err(|e| JsError::new(&format!("blob serialization: {e}")))?;
 
     // 3. Run the Longfellow prover over the blob pair.

@@ -2,12 +2,13 @@
  * Shared types for the Sign in with QES prove → POST flow.
  *
  * Aligned to the finalized `@siwq/api` contract and prover-dev's export
- * `p7s_prove(p7s_bytes, challenge, holder_seed)`, whose result exposes
+ * `p7s_prove(p7s_bytes, challenge)`, whose result exposes
  * `proof() / public_blob() / nonce() / enroll_nullifier()`.
  *
  * The server verifies the raw `public_blob` — the client posts that opaque
  * blob, never a structured object. `nonce` / `enrollNullifier` are carried
- * only for UI display. (`pk` was removed from the signed document in v15.)
+ * only for UI display. (v16 removed `holder_seed` — the QES is the sole
+ * credential; the prover takes no client-side secret.)
  */
 
 /** A fresh authentication challenge from `POST /auth/challenge`. */
@@ -68,16 +69,6 @@ export interface ProverRequest {
    * argument to `p7s_prove`.
    */
   context: string;
-  /** Per-holder seed — the `holder_seed` argument to `p7s_prove`. */
-  holderSeed: Uint8Array;
-  /**
-   * Dev/fixture diagnostic flag. When true the worker logs the *raw*
-   * `holder_seed` bytes (a secret) alongside their commit — used to make a
-   * wrong seed reaching the wasm unambiguous on the fixture path. The commit
-   * itself (`holder_seed_commit`, public) is always logged; only the raw seed
-   * is gated. Set from the `?holderSeed=indexeddb` dev path; off in production.
-   */
-  revealSeed?: boolean;
 }
 
 /** Worker → main thread. */

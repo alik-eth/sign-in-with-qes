@@ -19,54 +19,10 @@ use sha2::{Digest, Sha256};
 use crate::{P7sError, P7sWitness};
 
 /// Run host-side verification of the witness against the trust anchor.
-/// v12 (Plan 1, 2026-04-27) adds the holder_seed binding check —
-/// re-derives `enroll_commit_v12(holder_seed)` and asserts it matches
-/// the QTSP-signed `holder_seed_commit` hex inside the binding JSON.
-/// The check duplicates `build_witness`'s sanity guard but lives here
-/// for callers who construct `P7sWitness` directly.
 pub fn host_verify(witness: &P7sWitness) -> Result<(), P7sError> {
     verify_cert_signature(witness)?;
     verify_content_signature(witness)?;
-    verify_holder_seed_binding(witness)?;
     Ok(())
-}
-
-fn verify_holder_seed_binding(witness: &P7sWitness) -> Result<(), P7sError> {
-    let off = &witness.offsets;
-    let bytes = &witness.p7s_bytes;
-    let hsc_hex = &bytes[off.json_holder_seed_commit_start
-        ..off.json_holder_seed_commit_start + off.json_holder_seed_commit_len];
-    let mut hsc_bytes = [0u8; 32];
-    decode_hex_into_32(hsc_hex, &mut hsc_bytes)?;
-    let expected = crate::outputs::enroll_commit_v12(&witness.holder_seed);
-    if expected != hsc_bytes {
-        return Err(P7sError::HolderSeedMismatch);
-    }
-    Ok(())
-}
-
-fn decode_hex_into_32(hex: &[u8], out: &mut [u8; 32]) -> Result<(), P7sError> {
-    if hex.len() != 64 {
-        return Err(P7sError::Der(format!(
-            "holder_seed_commit hex len {} != 64",
-            hex.len()
-        )));
-    }
-    for (i, pair) in hex.chunks_exact(2).enumerate() {
-        let hi = hex_digit_v12(pair[0])?;
-        let lo = hex_digit_v12(pair[1])?;
-        out[i] = (hi << 4) | lo;
-    }
-    Ok(())
-}
-
-fn hex_digit_v12(b: u8) -> Result<u8, P7sError> {
-    match b {
-        b'0'..=b'9' => Ok(b - b'0'),
-        b'a'..=b'f' => Ok(b - b'a' + 10),
-        b'A'..=b'F' => Ok(b - b'A' + 10),
-        _ => Err(P7sError::Der(format!("bad hex char: {b:#x}"))),
-    }
 }
 
 fn verify_cert_signature(witness: &P7sWitness) -> Result<(), P7sError> {

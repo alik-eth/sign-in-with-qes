@@ -8,7 +8,7 @@
 use super::layout::*;
 use alloc::vec::Vec;
 
-/// A parsed v12 witness blob ready to be fed to the prover.
+/// A parsed v16 witness blob ready to be fed to the prover.
 ///
 /// Fixed-size fields use `[u8; N]` to keep the layout obvious and
 /// avoid a separate length wire on the Rust side; raw lengths come
@@ -39,11 +39,6 @@ pub struct ParsedWitness {
 
     /// Offset of the declaration phrase inside `signed_content`.
     pub json_declaration_offset: u32,
-
-    /// v12: offset of `holder_seed_commit` hex inside `signed_content`.
-    pub json_holder_seed_commit_offset: u32,
-    /// v12: 64 ASCII lowercase hex chars (decodes to a 32-byte commit).
-    pub holder_seed_commit_hex: [u8; HOLDER_SEED_COMMIT_HEX_LEN],
 
     /// Prover-claimed `SHA-256(signed_content)`.
     pub message_digest: [u8; MESSAGE_DIGEST_LEN],
@@ -76,9 +71,4 @@ pub struct ParsedWitness {
     pub subject_sn_offset_in_tbs: u32,
     /// Offset of the outer Subject DN SEQUENCE inside `cert_tbs`.
     pub subject_dn_start_offset_in_tbs: u32,
-
-    /// v12: 32-byte holder secret. Opaque entropy; the in-circuit
-    /// invariants 13/14 prove the holder used the seed for which the
-    /// credential was issued.
-    pub holder_seed: [u8; HOLDER_SEED_LEN],
 }

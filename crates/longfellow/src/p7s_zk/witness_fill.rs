@@ -3,7 +3,7 @@
 //! Mirrors C++ `prove(...)` at `vendor/longfellow-zk/lib/circuits/p7s/p7s_zk.cc:2440-2653`.
 //!
 //! The hash-side vector consists of:
-//!   1. Public-input region (1290 wires, v15, filled via existing `fill_hash_*` helpers)
+//!   1. Public-input region (778 wires, v16, filled via existing `fill_hash_*` helpers)
 //!   2. Private region — driven append-style in fill order matching the C++
 //!      `DenseFiller<Field2_128>::push_back` sequence.
 //!
@@ -15,8 +15,7 @@ use crate::{
     fields::{field2_128::Field2_128, fieldp256::FieldP256},
     p7s_zk::{
         invariants::{
-            push_invariant5_witness, push_invariant6_witness,
-            push_invariant10_witness, push_invariant13_witness,
+            push_invariant5_witness, push_invariant6_witness, push_invariant10_witness,
         },
         layout::{
             CERT_TBS_MAX_BLOCKS, HASH_PUB_TOTAL, MESSAGE_DIGEST_LEN, SIGNED_ATTRS_MAX_BLOCKS,
@@ -24,12 +23,7 @@ use crate::{
         },
         mac::{MAC_MESSAGE_BYTES, MAC_VALUES_PER_MESSAGE, TOTAL_MAC_VALUES},
         mac_witness::push_mac_witness,
-        preimages::{
-            build_enroll_commit_sha_witness, build_enroll_nullifier_sha_witness,
-            build_nullifier_sha_witness, ENROLL_COMMIT_SHA_BLOCKS,
-            ENROLL_NULLIFIER_SHA_BLOCKS, NULLIFIER_SHA_BLOCKS,
-        },
-        public_inputs::ParsedPublic,
+        preimages::{build_enroll_nullifier_sha_witness, ENROLL_NULLIFIER_SHA_BLOCKS},
         sha256_witness::{
             ShaWitness, compute_sha_witness, push_sha_block_witnesses, push_sha_padded_bytes,
             push_uint, push_v8,
@@ -96,11 +90,13 @@ fn signed_attrs_canonical(wit: &ParsedWitness) -> Vec<u8> {
 /// Returns the SHA witnesses needed for the sig side (cert_tbs SHA, e/e2
 /// digests).
 ///
+/// v16 (remove the passkey): the `holder_seed[32]` private push and the
+/// per-app `nullifier` / `enroll_commit` SHA witnesses are gone.
+///
 /// C++: `p7s_zk.cc:2440-2582`.
 pub(crate) fn append_hash_private_region(
     out: &mut Vec<Field2_128>,
     wit: &ParsedWitness,
-    pub_: &ParsedPublic,
     ap: &[Field2_128; TOTAL_MAC_VALUES],
 ) -> HashSideShaWitnesses {
     debug_assert_eq!(
@@ -108,11 +104,6 @@ pub(crate) fn append_hash_private_region(
         HASH_PUB_TOTAL,
         "append_hash_private_region: input must be public-input region only"
     );
-
-    // Step 3 — holder_seed[32] (FIRST private push).
-    for &b in &wit.holder_seed {
-        push_v8(out, b);
-    }
 
     // Step 4-6 — context SHA witness.
     let context_real = &wit.context[..wit.context_len as usize];
@@ -127,16 +118,13 @@ pub(crate) fn append_hash_private_region(
     let sc_sw = compute_sha_witness(sc_real, SIGNED_CONTENT_MAX_BLOCKS);
     push_sha_padded_bytes(out, &sc_sw);
 
-    // Step 8-12 — invariants 5/6/10/13. v15 (combined schema
-    // migration): invariant 4 (the holder-`pk` JSON anchor) is gone.
+    // Step 8-12 — invariants 5/6/10. v15 (combined schema migration):
+    // invariant 4 (the holder-`pk` JSON anchor) is gone. v16 (remove
+    // the passkey): invariant 13 (the `holder_seed_commit` JSON anchor)
+    // is gone too.
     push_invariant5_witness(out, wit.json_nonce_offset, &wit.nonce_hex);
     push_invariant6_witness(out, wit.json_context_offset);
     push_invariant10_witness(out, wit.json_declaration_offset);
-    push_invariant13_witness(
-        out,
-        wit.json_holder_seed_commit_offset,
-        &wit.holder_seed_commit_hex,
-    );
 
     // Step 13 — sc.numb v8.
     push_v8(out, sc_sw.numb);
@@ -194,18 +182,9 @@ pub(crate) fn append_hash_private_region(
         CERT_TBS_LEN_BITS,
     );
 
-    // Step 28-30 — nullifier SHA witness.
-    let null_sw = build_nullifier_sha_witness(&wit.holder_seed, &pub_.context_hash);
-    debug_assert_eq!(null_sw.max_blocks, NULLIFIER_SHA_BLOCKS);
-    push_v8(out, null_sw.numb);
-    push_sha_padded_bytes(out, &null_sw);
-    push_sha_block_witnesses(out, &null_sw);
-
-    // Step 31-32 — enroll_commit SHA witness.
-    let ec_sw = build_enroll_commit_sha_witness(&wit.holder_seed);
-    debug_assert_eq!(ec_sw.max_blocks, ENROLL_COMMIT_SHA_BLOCKS);
-    push_sha_padded_bytes(out, &ec_sw);
-    push_sha_block_witnesses(out, &ec_sw);
+    // v16 (remove the passkey): the per-app `nullifier` and the
+    // `enroll_commit` SHA witnesses are gone — the hash circuit no
+    // longer derives either output.
 
     // Step 33-34 — enroll_nullifier SHA witness (v13: variable-length
     // stable_id; L is read from the anchor inside `extract_stable_id`).

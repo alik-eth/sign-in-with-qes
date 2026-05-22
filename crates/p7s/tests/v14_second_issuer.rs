@@ -28,7 +28,7 @@
 //! (`gen_v12_fixture`, `gen_second_issuer_fixture`) — running either
 //! twice yields byte-identical output.
 
-use p7s::{build_witness, host_verify, to_v15_blobs, PUBLIC_BLOB_LEN};
+use p7s::{build_witness, host_verify, to_v16_blobs, PUBLIC_BLOB_LEN};
 
 /// Canonical TestAnchorA v12 fixture (`gen_v12_fixture`).
 const FIXTURE_ANCHOR_A: &[u8] =
@@ -38,12 +38,9 @@ const FIXTURE_ANCHOR_A: &[u8] =
 const FIXTURE_ISSUER_B: &[u8] =
     include_bytes!("../fixtures/testissuer-b-binding-v14.qkb.p7s");
 
-/// Holder seed pinned in both fixture generators.
-const HOLDER_SEED: [u8; 32] = [0x42; 32];
-
 #[test]
 fn second_issuer_fixture_parses_and_host_verifies() {
-    let witness = build_witness(FIXTURE_ISSUER_B, b"0x", HOLDER_SEED)
+    let witness = build_witness(FIXTURE_ISSUER_B, b"0x")
         .expect("build_witness must accept the second-issuer fixture");
     // host_verify checks the cert-sig chain under the extracted
     // issuer_pk: the fixture is "untrusted" (not on any trusted list),
@@ -54,7 +51,7 @@ fn second_issuer_fixture_parses_and_host_verifies() {
 
 #[test]
 fn second_issuer_pk_is_well_formed_sec1() {
-    let witness = build_witness(FIXTURE_ISSUER_B, b"0x", HOLDER_SEED).unwrap();
+    let witness = build_witness(FIXTURE_ISSUER_B, b"0x").unwrap();
     assert_eq!(
         witness.issuer_pk[0], 0x04,
         "issuer_pk must be an uncompressed SEC1 point (0x04 tag)"
@@ -64,8 +61,8 @@ fn second_issuer_pk_is_well_formed_sec1() {
 
 #[test]
 fn second_issuer_pk_differs_from_test_anchor_a() {
-    let witness_a = build_witness(FIXTURE_ANCHOR_A, b"0x", HOLDER_SEED).unwrap();
-    let witness_b = build_witness(FIXTURE_ISSUER_B, b"0x", HOLDER_SEED).unwrap();
+    let witness_a = build_witness(FIXTURE_ANCHOR_A, b"0x").unwrap();
+    let witness_b = build_witness(FIXTURE_ISSUER_B, b"0x").unwrap();
 
     // The whole point of this fixture: a DISTINCT issuer. If these were
     // equal, the trusted-list accept/reject split (Task #6) and the
@@ -77,14 +74,14 @@ fn second_issuer_pk_differs_from_test_anchor_a() {
 }
 
 #[test]
-fn second_issuer_pk_round_trips_through_v15_public_blob() {
-    let witness = build_witness(FIXTURE_ISSUER_B, b"0x", HOLDER_SEED).unwrap();
+fn second_issuer_pk_round_trips_through_v16_public_blob() {
+    let witness = build_witness(FIXTURE_ISSUER_B, b"0x").unwrap();
     let (_witness_blob, public_blob) =
-        to_v15_blobs(&witness).expect("to_v15_blobs must serialize the second-issuer witness");
+        to_v16_blobs(&witness).expect("to_v16_blobs must serialize the second-issuer witness");
     assert_eq!(
         public_blob.len(),
         PUBLIC_BLOB_LEN,
-        "v15 public blob is exactly {PUBLIC_BLOB_LEN} bytes",
+        "v16 public blob is exactly {PUBLIC_BLOB_LEN} bytes",
     );
 
     // The emitted issuer_pk is the trailing 65 bytes of the public blob
@@ -94,6 +91,6 @@ fn second_issuer_pk_round_trips_through_v15_public_blob() {
     assert_eq!(
         emitted,
         witness.issuer_pk.as_slice(),
-        "the v15 public blob must carry the host-extracted issuer_pk verbatim",
+        "the v16 public blob must carry the host-extracted issuer_pk verbatim",
     );
 }

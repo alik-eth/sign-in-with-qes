@@ -1,32 +1,24 @@
-//! v12 nullifier / enroll-commit / enroll-nullifier preimage SHA witness builders.
+//! enroll-nullifier preimage SHA witness builder.
 //!
-//! Mirrors C++ `p7s_zk.cc:2520-2573`. Each builder constructs the canonical
-//! preimage byte buffer for one of the three v12 SHA-256 derivations and runs
-//! the off-circuit SHA witness pass via [`compute_sha_witness`].
+//! Mirrors C++ `p7s_zk.cc` invariant-12 witness fill. The builder
+//! constructs the canonical preimage byte buffer for the enroll
+//! nullifier and runs the off-circuit SHA witness pass via
+//! [`compute_sha_witness`].
 //!
-//! Preimages:
-//!   * per-app nullifier:    `0x01 || holder_seed[32] || context_hash[32]`  (65 bytes, 2 SHA blocks)
-//!   * enroll commit:        `0x03 || holder_seed[32]`                       (33 bytes, 1 SHA block)
+//! v16 (remove the passkey) dropped the per-app `nullifier` and the
+//! `enroll_commit` preimage builders along with `holder_seed`.
+//!
+//! Preimage:
 //!   * enroll nullifier:     `0x02 || stable_id[0..L] || ENROLL_DOMAIN_SEP[16]` (v13: 1 + L + 16
 //!     bytes, L in [8, 37], always 1 SHA block; no length-prefix byte, so L=16 is
 //!     byte-identical to the v12 preimage)
 
 use crate::p7s_zk::sha256_witness::{ShaWitness, compute_sha_witness};
 
-/// Domain-separation tag for the per-app nullifier.
-///
-/// C++: `kDsTagPerAppNullifier = 0x01` (`p7s_hash.h:159`).
-pub(crate) const DS_TAG_PER_APP_NULLIFIER: u8 = 0x01;
-
 /// Domain-separation tag for the enroll nullifier.
 ///
 /// C++: `kDsTagEnrollNullifier = 0x02` (`p7s_hash.h:160`).
 pub(crate) const DS_TAG_ENROLL_NULLIFIER: u8 = 0x02;
-
-/// Domain-separation tag for the enroll commit.
-///
-/// C++: `kDsTagEnrollCommit = 0x03` (`p7s_hash.h:161`).
-pub(crate) const DS_TAG_ENROLL_COMMIT: u8 = 0x03;
 
 /// `"zk-eidas-enroll!"` — 16 ASCII bytes, no NUL padding.
 ///
@@ -34,16 +26,6 @@ pub(crate) const DS_TAG_ENROLL_COMMIT: u8 = 0x03;
 pub(crate) const ENROLL_DOMAIN_SEP: [u8; 16] = [
     0x7a, 0x6b, 0x2d, 0x65, 0x69, 0x64, 0x61, 0x73, 0x2d, 0x65, 0x6e, 0x72, 0x6f, 0x6c, 0x6c, 0x21,
 ];
-
-/// Holder secret length (32 bytes).
-///
-/// C++: `kHolderSeedLen = 32` (`p7s_hash.h:154`).
-pub(crate) const HOLDER_SEED_LEN: usize = 32;
-
-/// Application context hash length (32 bytes).
-///
-/// C++: `kContextHashLen = 32` (`p7s_hash.h:155`).
-pub(crate) const CONTEXT_HASH_LEN: usize = 32;
 
 /// Subject-SN anchor length within cert_tbs (9 bytes).
 ///
@@ -60,44 +42,8 @@ pub(crate) const STABLE_ID_MIN_LEN: usize = 8;
 /// C++: `kStableIdMaxLen = 37` (`p7s_circuit.h`).
 pub(crate) const STABLE_ID_MAX_LEN: usize = 37;
 
-/// SHA block count for the per-app nullifier preimage (2 blocks for 65 raw bytes).
-pub(crate) const NULLIFIER_SHA_BLOCKS: usize = 2;
-
-/// SHA block count for the enroll commit preimage (1 block for 33 raw bytes).
-pub(crate) const ENROLL_COMMIT_SHA_BLOCKS: usize = 1;
-
 /// SHA block count for the enroll nullifier preimage (1 block for 33 raw bytes).
 pub(crate) const ENROLL_NULLIFIER_SHA_BLOCKS: usize = 1;
-
-/// Build the per-app nullifier SHA witness.
-///
-/// Preimage: `[0x01 | holder_seed | context_hash]`, 65 bytes total → 2 SHA blocks.
-///
-/// C++: `p7s_zk.cc:2529-2535`.
-pub(crate) fn build_nullifier_sha_witness(
-    holder_seed: &[u8; HOLDER_SEED_LEN],
-    context_hash: &[u8; CONTEXT_HASH_LEN],
-) -> ShaWitness {
-    let mut raw = [0u8; 1 + HOLDER_SEED_LEN + CONTEXT_HASH_LEN];
-    raw[0] = DS_TAG_PER_APP_NULLIFIER;
-    raw[1..1 + HOLDER_SEED_LEN].copy_from_slice(holder_seed);
-    raw[1 + HOLDER_SEED_LEN..].copy_from_slice(context_hash);
-    compute_sha_witness(&raw, NULLIFIER_SHA_BLOCKS)
-}
-
-/// Build the enroll-commit SHA witness.
-///
-/// Preimage: `[0x03 | holder_seed]`, 33 bytes total → 1 SHA block.
-///
-/// C++: `p7s_zk.cc:2548-2553`.
-pub(crate) fn build_enroll_commit_sha_witness(
-    holder_seed: &[u8; HOLDER_SEED_LEN],
-) -> ShaWitness {
-    let mut raw = [0u8; 1 + HOLDER_SEED_LEN];
-    raw[0] = DS_TAG_ENROLL_COMMIT;
-    raw[1..].copy_from_slice(holder_seed);
-    compute_sha_witness(&raw, ENROLL_COMMIT_SHA_BLOCKS)
-}
 
 /// Build the enroll-nullifier SHA witness (v13, variable length).
 ///
@@ -166,32 +112,6 @@ mod tests {
         let mut h = Sha256::new();
         h.update(input);
         h.finalize().into()
-    }
-
-    #[test]
-    fn nullifier_digest_matches_concat_sha256() {
-        let holder_seed = [0xa5u8; HOLDER_SEED_LEN];
-        let context_hash = [0x5au8; CONTEXT_HASH_LEN];
-        let mut expected_preimage = vec![DS_TAG_PER_APP_NULLIFIER];
-        expected_preimage.extend_from_slice(&holder_seed);
-        expected_preimage.extend_from_slice(&context_hash);
-        let expected = sha256_be(&expected_preimage);
-
-        let sw = build_nullifier_sha_witness(&holder_seed, &context_hash);
-        assert_eq!(sw.digest, expected);
-        assert_eq!(sw.numb, 2);
-    }
-
-    #[test]
-    fn enroll_commit_digest_matches_concat_sha256() {
-        let holder_seed = [0x33u8; HOLDER_SEED_LEN];
-        let mut expected_preimage = vec![DS_TAG_ENROLL_COMMIT];
-        expected_preimage.extend_from_slice(&holder_seed);
-        let expected = sha256_be(&expected_preimage);
-
-        let sw = build_enroll_commit_sha_witness(&holder_seed);
-        assert_eq!(sw.digest, expected);
-        assert_eq!(sw.numb, 1);
     }
 
     #[test]

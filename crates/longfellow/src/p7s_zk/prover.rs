@@ -47,9 +47,9 @@ use rand::RngCore;
 
 /// Fiat-Shamir transcript seed for the dual-circuit p7s prover/verifier.
 ///
-/// Mirrors C++ `kHashTranscriptSeed = "p7s-15-hash"` — 11 ASCII bytes
-/// (v15 combined schema migration bumped the seed from `"p7s-7-hash"`).
-pub(crate) const TRANSCRIPT_SEED: &[u8] = b"p7s-15-hash";
+/// Mirrors C++ `kHashTranscriptSeed = "p7s-16-hash"` — 11 ASCII bytes
+/// (v16 remove-the-passkey bumped the seed from `"p7s-15-hash"`).
+pub(crate) const TRANSCRIPT_SEED: &[u8] = b"p7s-16-hash";
 
 /// Zero-knowledge prover for the p7s circuit.
 pub struct P7sZkProver {
@@ -175,7 +175,7 @@ impl P7sZkProver {
             cert_sw: _cert_sw,
             e_digest_be,
             e2_digest_be,
-        } = append_hash_private_region(&mut w_hash, &wit, &pub_, &ap);
+        } = append_hash_private_region(&mut w_hash, &wit, &ap);
 
         // Sanity: hash circuit total wire count.
         if w_hash.len() != self.hash_circuit.num_inputs() {
@@ -383,14 +383,11 @@ fn reverse_to_le(be: &[u8; 32]) -> [u8; 32] {
 }
 
 /// Outputs extracted from a verified p7s proof. Mirrors the public outputs
-/// the C++ `p7s_zk.cc:verify` returns.
+/// the C++ `p7s_zk.cc:verify` returns. v16 (remove the passkey) dropped
+/// the per-app `nullifier` and the `enroll_commit` output.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct P7sV12PublicOutputs {
-    /// Per-app nullifier (32 bytes BE).
-    pub nullifier: [u8; 32],
-    /// Enroll commit (32 bytes BE).
-    pub enroll_commit: [u8; 32],
-    /// Enroll nullifier (32 bytes BE).
+    /// Enroll nullifier (32 bytes BE) — the account anchor.
     pub enroll_nullifier: [u8; 32],
     /// v14 (off-circuit anchor redesign) — issuer/root public key as a
     /// 65-byte SEC1 uncompressed point (`0x04 || X || Y`). The server
@@ -401,8 +398,6 @@ pub struct P7sV12PublicOutputs {
 impl From<&ParsedPublic> for P7sV12PublicOutputs {
     fn from(p: &ParsedPublic) -> Self {
         Self {
-            nullifier: p.nullifier,
-            enroll_commit: p.enroll_commit,
             enroll_nullifier: p.enroll_nullifier,
             issuer_pk: p.issuer_pk,
         }
@@ -417,8 +412,8 @@ mod tests {
     use crate::p7s_zk::mac::{FIELD2_128_BYTES, field_to_le_bytes};
 
     #[test]
-    fn transcript_seed_is_p7s_15_hash() {
-        assert_eq!(TRANSCRIPT_SEED, b"p7s-15-hash");
+    fn transcript_seed_is_p7s_16_hash() {
+        assert_eq!(TRANSCRIPT_SEED, b"p7s-16-hash");
         assert_eq!(TRANSCRIPT_SEED.len(), 11);
     }
 

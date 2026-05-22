@@ -21,7 +21,6 @@ use p7s::{
     host_verify,
 };
 
-const HOLDER_SEED: [u8; 32] = [0x42; 32];
 const CONTEXT: &[u8] = b"0x";
 
 // Note: under the v14 off-circuit trusted-list redesign `host_verify`
@@ -40,7 +39,7 @@ const VSN_38: &[u8] = include_bytes!("../fixtures/variable-sn/vsn-38-over-max.qk
 /// `build_witness` must accept `fixture`, extract a `subject_sn_len`
 /// equal to `expect_len`, and the witness must host-verify cleanly.
 fn assert_accepts(fixture: &[u8], expect_len: usize) {
-    let w = build_witness(fixture, CONTEXT, HOLDER_SEED)
+    let w = build_witness(fixture, CONTEXT)
         .unwrap_or_else(|e| panic!("expected accept, got reject: {e:?}"));
     assert_eq!(
         w.offsets.subject_sn_len, expect_len,
@@ -53,7 +52,7 @@ fn assert_accepts(fixture: &[u8], expect_len: usize) {
 /// `build_witness` must reject `fixture`; the error string must
 /// mention `expect_substr` so we pin *why* it was rejected.
 fn assert_rejects(fixture: &[u8], expect_substr: &str) {
-    match build_witness(fixture, CONTEXT, HOLDER_SEED) {
+    match build_witness(fixture, CONTEXT) {
         Ok(_) => panic!("expected reject ({expect_substr}), got accept"),
         Err(e) => {
             let msg = format!("{e:?}");
@@ -136,8 +135,7 @@ fn enroll_nullifier_v13_is_length_sensitive() {
 fn enroll_nullifier_v13_kat_from_fixture() {
     use sha2::{Digest, Sha256};
 
-    let w = build_witness(VSN_22, CONTEXT, HOLDER_SEED)
-        .expect("vsn-22 must parse");
+    let w = build_witness(VSN_22, CONTEXT).expect("vsn-22 must parse");
     let off = &w.offsets;
     let stable_id = &w.p7s_bytes[off.subject_sn_start..off.subject_sn_start + off.subject_sn_len];
     assert_eq!(stable_id.len(), 22);

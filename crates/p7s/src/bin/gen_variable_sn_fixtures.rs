@@ -56,7 +56,6 @@ use p7s::DECLARATION_PHRASE;
 // ── Deterministic seeds (match gen_v12_fixture.rs / ANCHORS[0]) ───────
 const ROOT_SEED: &[u8] = b"zk-eidas-test-anchor-A-root-v1";
 const SIGNER_SEED_BASE: &[u8] = b"zk-eidas-test-anchor-A-signer-v1";
-const HOLDER_SEED: [u8; 32] = [0x42; 32];
 
 const OID_SERIAL_NUMBER: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.4.5");
 const OID_ORG: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.4.10");
@@ -220,21 +219,20 @@ fn gen_one(serial: &str) -> Vec<u8> {
     .expect("signer cert build");
 
     // QKB binding JSON (independent of the serialNumber). v15 (combined
-    // schema migration): the holder `pk` JSON field is gone.
-    let enroll_commit = p7s::enroll_commit_v12(&HOLDER_SEED);
+    // schema migration): the holder `pk` JSON field is gone. v16 (remove
+    // the passkey): the `holder_seed_commit` field is gone too — the
+    // binding JSON now has exactly 4 fields.
     let json_nonce: [u8; 32] = [0xAA; 32];
     let binding_json = format!(
         concat!(
             r#"{{"#,
             r#""nonce":"0x{nonce}","#,
             r#""context":"0x","#,
-            r#""holder_seed_commit":"0x{hsc}","#,
             r#""declaration":"{decl}","#,
             r#""timestamp":1700000000"#,
             r#"}}"#,
         ),
         nonce = hex::encode(json_nonce),
-        hsc = hex::encode(enroll_commit),
         decl = std::str::from_utf8(DECLARATION_PHRASE).expect("DECLARATION_PHRASE ASCII"),
     );
     let binding_bytes = binding_json.as_bytes();
@@ -302,7 +300,7 @@ fn main() {
         fs::write(&path, &p7s).expect("write fixture");
 
         // Report how the *current* (v12) parser dispositions it.
-        let disposition = match p7s::build_witness(&p7s, b"0x", HOLDER_SEED) {
+        let disposition = match p7s::build_witness(&p7s, b"0x") {
             Ok(_) => "build_witness: ACCEPT".to_string(),
             Err(e) => format!("build_witness: reject ({e})"),
         };

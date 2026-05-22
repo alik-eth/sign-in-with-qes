@@ -1,7 +1,7 @@
 /**
  * `useProver` — drives the Sign in with QES flow:
  *
- *   request challenge → assemble the 6-field binding JSON → QES-sign it
+ *   request challenge → assemble the 4-field binding JSON → QES-sign it
  *   (out-of-band) → prove the signed `.p7s` (Web Worker) → POST to @siwq/api
  *
  * Each login the web app assembles a fresh binding JSON and hands it off to be
@@ -23,7 +23,6 @@ import type {
   ProverResponse,
 } from './types';
 import { postProof, requestChallenge, type VerifyResult } from './api';
-import { holderSeedProvider, isForcedIndexedDbSeed } from './holderSeed';
 import { buildBindingJson } from './bindingJson';
 import { qesSigningHandoff } from './qesHandoff';
 
@@ -133,7 +132,7 @@ export function useProver(): UseProver {
 
   /** Run the worker prove for a signed `.p7s`; resolves with the ProveResult. */
   const proveInWorker = useCallback(
-    (p7sBytes: Uint8Array, context: string, holderSeed: Uint8Array) =>
+    (p7sBytes: Uint8Array, context: string) =>
       new Promise<ProveResult>((resolve, reject) => {
         const worker = new Worker(
           new URL('./prover.worker.ts', import.meta.url),
@@ -166,14 +165,8 @@ export function useProver(): UseProver {
           type: 'prove',
           p7sBytes,
           context,
-          holderSeed,
-          // On the dev/fixture path only, let the worker log the raw seed
-          // (a secret) for the swap green-run diagnostic.
-          revealSeed: isForcedIndexedDbSeed(),
         };
-        // Transfer the large p7s buffer zero-copy. The 32-byte holderSeed is
-        // left to structured-clone — it is the persisted seed and must not be
-        // detached from the provider's copy.
+        // Transfer the large p7s buffer zero-copy.
         worker.postMessage(req, [p7sBytes.buffer]);
       }),
     [],
@@ -196,23 +189,16 @@ export function useProver(): UseProver {
         challenge = localChallenge();
       }
 
-      // 2. Stable per-holder seed — the `holder_seed` argument to p7s_prove
-      //    and the preimage of the JSON's `holder_seed_commit`.
-      const holderSeed = await holderSeedProvider.getOrCreate();
+      // 2. Assemble the fresh 4-field binding JSON for this login.
+      const { bytes: bindingBytes } = await buildBindingJson({ challenge });
 
-      // 3. Assemble the fresh 5-field binding JSON for this login.
-      const { bytes: bindingBytes } = await buildBindingJson({
-        challenge,
-        holderSeed,
-      });
-
-      // 4. Hand the binding JSON off to be QES-signed. The baseline handoff
+      // 3. Hand the binding JSON off to be QES-signed. The baseline handoff
       //    downloads it; `sign()` stays pending until the holder uploads the
       //    signed `.p7s` via `provideSignedFile`.
       setState((s) => ({ ...s, status: 'awaiting-signature' }));
       const p7sBytes = await qesSigningHandoff.sign(bindingBytes);
 
-      // 5. Prove the signed `.p7s` in a Web Worker. Time only from here — the
+      // 4. Prove the signed `.p7s` in a Web Worker. Time only from here — the
       //    out-of-band signing step is open-ended human time.
       startRef.current = performance.now();
       timerRef.current = window.setInterval(() => {
@@ -224,15 +210,11 @@ export function useProver(): UseProver {
       }, 100);
       setState((s) => ({ ...s, status: 'loading-wasm' }));
 
-      const prove = await proveInWorker(
-        p7sBytes,
-        challenge.context,
-        holderSeed,
-      );
+      const prove = await proveInWorker(p7sBytes, challenge.context);
       killWorker();
       setState((s) => ({ ...s, status: 'posting', prove }));
 
-      // 6. POST proof + public blob. If the API is unreachable the prove
+      // 5. POST proof + public blob. If the API is unreachable the prove
       //    itself still succeeded, so surface the API as offline rather than
       //    failing the attempt. A 4xx verdict comes back as a VerifyResult.
       let api: VerifyResult | null = null;

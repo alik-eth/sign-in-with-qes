@@ -76,9 +76,9 @@ fn p7s_v12_round_trip() {
         .prove(WITNESS_BLOB, PUBLIC_BLOB)
         .expect("prover succeeded");
     assert!(!proof_bytes.is_empty(), "proof bytes non-empty");
-    // Schema version u32 LE prefix is the first 4 bytes (v15, combined
-    // schema migration).
-    assert_eq!(proof_bytes[0], 15, "schema version u32 byte 0 = 15");
+    // Schema version u32 LE prefix is the first 4 bytes (v16, remove
+    // the passkey).
+    assert_eq!(proof_bytes[0], 16, "schema version u32 byte 0 = 16");
     assert_eq!(proof_bytes[1], 0, "schema version u32 byte 1 = 0");
 
     // 2. Verify.
@@ -88,11 +88,6 @@ fn p7s_v12_round_trip() {
 
     // 3. Cross-check public outputs against parsed public blob.
     let parsed = parse_public_blob(PUBLIC_BLOB).expect("parse public blob");
-    assert_eq!(extracted.nullifier, parsed.nullifier, "nullifier match");
-    assert_eq!(
-        extracted.enroll_commit, parsed.enroll_commit,
-        "enroll_commit match"
-    );
     assert_eq!(
         extracted.enroll_nullifier, parsed.enroll_nullifier,
         "enroll_nullifier match"

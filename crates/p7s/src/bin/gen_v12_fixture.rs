@@ -10,9 +10,8 @@
 //! Output: `crates/p7s/fixtures/testanchor-a-binding-v12.qkb.p7s`.
 //!
 //! Pinned values:
-//!   - holder_seed = [0x42; 32] (matches the demo-api test seed)
-//!   - stable_id   = b"TINUA-1234567890" (16 bytes, DIIA RNOKPP shape)
-//!   - context     = b"0x" (matches the existing demo-api `b"0x"` tests)
+//!   - stable_id = b"TINUA-1234567890" (16 bytes, DIIA RNOKPP shape)
+//!   - context   = b"0x" (matches the existing demo-api `b"0x"` tests)
 //!
 //! All cryptographic material is derived deterministically; running the
 //! generator twice produces byte-identical output (verifiable via
@@ -46,11 +45,6 @@ use x509_cert::time::Validity;
 // ── Deterministic seeds — synthetic TestAnchorA issuer ────────────────
 const ROOT_SEED: &[u8] = b"zk-eidas-test-anchor-A-root-v1";
 const SIGNER_SEED_BASE: &[u8] = b"zk-eidas-test-anchor-A-signer-v1";
-
-// Pinned holder seed — same value the demo-api `prove_p7s_via_api`
-// helper uses, so the v12 e2e tests can derive enroll_commit on the
-// fly without an extra fixture-keyfile.
-const HOLDER_SEED: [u8; 32] = [0x42; 32];
 
 // 16-byte DIIA RNOKPP-shaped stable_id pinned in the cert subject DN.
 const STABLE_ID: &[u8; 16] = b"TINUA-1234567890";
@@ -202,10 +196,10 @@ fn main() {
         .build::<DerSignature>()
         .expect("signer cert build");
 
-    // ── Binding JSON with holder_seed_commit ──────────────────────────
-    let enroll_commit = p7s::enroll_commit_v12(&HOLDER_SEED);
+    // ── Binding JSON ──────────────────────────────────────────────────
     // v15 (combined schema migration): the holder `pk` JSON field is
-    // gone — the schema no longer carries the holder public key.
+    // gone. v16 (remove the passkey): the `holder_seed_commit` field is
+    // gone too — the binding JSON now has exactly 4 fields.
     let json_nonce: [u8; 32] = [0xAA; 32];
 
     let binding_json = format!(
@@ -213,13 +207,11 @@ fn main() {
             r#"{{"#,
             r#""nonce":"0x{nonce}","#,
             r#""context":"0x","#,
-            r#""holder_seed_commit":"0x{hsc}","#,
             r#""declaration":"{decl}","#,
             r#""timestamp":1700000000"#,
             r#"}}"#,
         ),
         nonce = hex::encode(json_nonce),
-        hsc = hex::encode(enroll_commit),
         // 473-byte declaration phrase, byte-identical to vendor
         // `kDeclarationPhrase`. Required by invariant 10's
         // `breq.assert_eq(decl_window, kDeclarationPhrase, 473)`.
@@ -321,7 +313,7 @@ fn main() {
     // parser error here means the generator drifted out of sync with
     // the parser's expected CMS / DN shape.
     eprintln!("  parsing back via build_witness...");
-    match p7s::build_witness(&p7s_der, b"0x", HOLDER_SEED) {
+    match p7s::build_witness(&p7s_der, b"0x") {
         Ok(witness) => {
             eprintln!(
                 "  parser ok: signed_content_len={}, cert_tbs_len={}, signed_attrs_len={}",

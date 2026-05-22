@@ -81,9 +81,7 @@ pub fn smoke_test(raw_circuit: &[u8]) -> Result<()> {
         .verify(PUBLIC_BLOB, &proof)
         .context("verify proof against regenerated circuit")?;
     let parsed = parse_public_blob(PUBLIC_BLOB).context("parse public blob")?;
-    if extracted.nullifier != parsed.nullifier
-        || extracted.enroll_commit != parsed.enroll_commit
-        || extracted.enroll_nullifier != parsed.enroll_nullifier
+    if extracted.enroll_nullifier != parsed.enroll_nullifier
         || extracted.issuer_pk != parsed.issuer_pk
     {
         return Err(anyhow!(

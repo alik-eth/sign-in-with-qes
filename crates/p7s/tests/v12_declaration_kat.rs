@@ -13,12 +13,10 @@ use p7s::{build_witness, DECLARATION_PHRASE};
 const FIXTURE_V12: &[u8] =
     include_bytes!("../fixtures/testanchor-a-binding-v12.qkb.p7s");
 
-const HOLDER_SEED: [u8; 32] = [0x42; 32];
-
 #[test]
 fn v12_fixture_declaration_phrase_matches_canonical() {
-    let witness = build_witness(FIXTURE_V12, b"0x", HOLDER_SEED)
-        .expect("build_witness must accept the v12 fixture + matching holder_seed");
+    let witness = build_witness(FIXTURE_V12, b"0x")
+        .expect("build_witness must accept the v12 fixture");
     let off = &witness.offsets;
     assert_eq!(
         off.json_declaration_len,

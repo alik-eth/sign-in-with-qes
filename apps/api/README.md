@@ -37,8 +37,9 @@ used / expired.
 ### Verification flow (`POST /auth/verify`)
 
 1. Decode `proof` / `public_blob` from base64.
-2. Parse the public blob (via the single-source-of-truth `public_blob`
-   module — no raw offsets anywhere else).
+2. Parse the public blob — v16 schema, 165 bytes (`context_hash`, `nonce`,
+   `enroll_nullifier`, `issuer_pk`) — via the single-source-of-truth
+   `public_blob` module; no raw offsets anywhere else.
 3. Atomically load + single-use-consume the referenced challenge.
 4. Assert the proof's `nonce` and `context_hash` match the issued
    challenge (freshness / replay defense).

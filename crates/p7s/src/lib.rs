@@ -15,11 +15,8 @@ mod parser;
 mod verify;
 mod witness;
 
-pub use blob::{to_v15_blobs, PUBLIC_BLOB_LEN, WITNESS_BLOB_LEN};
-pub use outputs::{
-    compute_outputs, enroll_commit_v12, enroll_nullifier_v12, enroll_nullifier_v13,
-    nullifier_v12,
-};
+pub use blob::{to_v16_blobs, PUBLIC_BLOB_LEN, WITNESS_BLOB_LEN};
+pub use outputs::{compute_outputs, enroll_nullifier_v12, enroll_nullifier_v13};
 pub use verify::host_verify;
 pub use witness::{build_witness, P7sOffsets, P7sPublicOutputs, P7sWitness};
 
@@ -78,12 +75,7 @@ pub enum P7sError {
         witness: Vec<u8>,
         input: Vec<u8>,
     },
-    /// v12 (Plan 1, 2026-04-27) — supplied `holder_seed` does not match
-    /// the QTSP-signed `holder_seed_commit` hex value embedded in the
-    /// binding JSON. Surfaced by `build_witness` before prove.
-    #[error("holder_seed does not match credential's holder_seed_commit")]
-    HolderSeedMismatch,
-    /// Blob serialization (`to_v15_blobs`) — a witnessed byte range
+    /// Blob serialization (`to_v16_blobs`) — a witnessed byte range
     /// fell outside the p7s bytes, or a fixed-size field overflowed its
     /// frozen circuit bound.
     #[error("blob serialization: {0}")]

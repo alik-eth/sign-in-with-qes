@@ -31,16 +31,16 @@ use crate::p7s_zk::prover::{P7sV12PublicOutputs, TRANSCRIPT_SEED};
 /// prover constant; duplicated here so the verifier can be built with
 /// `--no-default-features --features verifier`).
 #[cfg(not(feature = "prover"))]
-const TRANSCRIPT_SEED: &[u8] = b"p7s-15-hash";
+const TRANSCRIPT_SEED: &[u8] = b"p7s-16-hash";
 
 /// Verifier-side mirror of the prover's `P7sV12PublicOutputs` struct.
 /// Duplicated under verifier-only builds so the verifier can return the
 /// extracted public outputs without depending on the prover module.
+/// v16 (remove the passkey) dropped the per-app `nullifier` and the
+/// `enroll_commit` output.
 #[cfg(not(feature = "prover"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct P7sV12PublicOutputs {
-    pub nullifier: [u8; 32],
-    pub enroll_commit: [u8; 32],
     pub enroll_nullifier: [u8; 32],
     /// v14 (off-circuit anchor redesign) — issuer/root public key as a
     /// 65-byte SEC1 uncompressed point (`0x04 || X || Y`).
@@ -51,8 +51,6 @@ pub struct P7sV12PublicOutputs {
 impl From<&ParsedPublic> for P7sV12PublicOutputs {
     fn from(p: &ParsedPublic) -> Self {
         Self {
-            nullifier: p.nullifier,
-            enroll_commit: p.enroll_commit,
             enroll_nullifier: p.enroll_nullifier,
             issuer_pk: p.issuer_pk,
         }

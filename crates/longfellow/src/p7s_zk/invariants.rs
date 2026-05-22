@@ -1,10 +1,12 @@
 //! Per-invariant witness fillers for the p7s hash circuit.
 //!
-//! Mirrors C++ `push_invariant{4,5,6,10,13}_witness` at
+//! Mirrors C++ `push_invariant{5,6,10}_witness` at
 //! `vendor/longfellow-zk/lib/circuits/p7s/p7s_zk.cc:1667-1729`.
 //!
 //! Each invariant covers a JSON-binding equality check inside the in-circuit
 //! signed-content scan. The fill order mirrors the C++ helpers byte-for-byte.
+//! v16 (remove the passkey) dropped invariant 13 (the `holder_seed_commit`
+//! JSON anchor) along with `holder_seed`.
 
 use crate::{
     fields::field2_128::Field2_128,
@@ -21,16 +23,6 @@ pub(crate) const SIGNED_CONTENT_LOG_N: usize = 10;
 ///
 /// C++: `vendor/longfellow-zk/lib/circuits/p7s/p7s_circuit.h:33`.
 pub(crate) const NONCE_HEX_LEN: usize = 64;
-
-/// Hex-encoded 32-byte holder_seed_commit length (32 → 64 chars).
-///
-/// C++: `vendor/longfellow-zk/lib/circuits/p7s/p7s_circuit.h:177`.
-pub(crate) const HOLDER_SEED_COMMIT_HEX_LEN: usize = 64;
-
-/// Decoded holder_seed_commit byte-length (32).
-///
-/// C++: `vendor/longfellow-zk/lib/circuits/p7s/p7s_circuit.h:178`.
-pub(crate) const HOLDER_SEED_COMMIT_BYTES: usize = 32;
 
 /// Convert a single ASCII hex character to its 4-bit nibble value.
 ///
@@ -89,49 +81,14 @@ pub(crate) fn push_invariant10_witness(out: &mut Vec<Field2_128>, json_declarati
     push_uint(out, u64::from(json_declaration_offset), SIGNED_CONTENT_LOG_N);
 }
 
-/// Invariant 13 — JSON holder_seed_commit hex anchor + decoded bytes.
-///
-/// Push order:
-///   1. `json_holder_seed_commit_offset` as a SIGNED_CONTENT_LOG_N-bit unsigned int
-///   2. `holder_seed_commit_hex[0..HOLDER_SEED_COMMIT_HEX_LEN]` — raw hex chars (push_v8 each)
-///   3. `nibble_of(holder_seed_commit_hex[0..HOLDER_SEED_COMMIT_HEX_LEN])` — derived nibbles
-///   4. `holder_seed_commit_bytes[0..HOLDER_SEED_COMMIT_BYTES]` — decoded bytes
-///      (each byte = (high nibble << 4) | low nibble), so the in-circuit
-///      hex_decode gadget's byte-equality wires line up with the host's
-///      enroll_commit_target check.
-///
-/// C++: `push_invariant13_witness` at `p7s_zk.cc:1710-1729`.
-pub(crate) fn push_invariant13_witness(
-    out: &mut Vec<Field2_128>,
-    json_holder_seed_commit_offset: u32,
-    holder_seed_commit_hex: &[u8; HOLDER_SEED_COMMIT_HEX_LEN],
-) {
-    push_uint(
-        out,
-        u64::from(json_holder_seed_commit_offset),
-        SIGNED_CONTENT_LOG_N,
-    );
-    for &c in holder_seed_commit_hex.iter() {
-        push_v8(out, c);
-    }
-    for &c in holder_seed_commit_hex.iter() {
-        push_v8(out, nibble_of(c));
-    }
-    for i in 0..HOLDER_SEED_COMMIT_BYTES {
-        let hi = nibble_of(holder_seed_commit_hex[2 * i]);
-        let lo = nibble_of(holder_seed_commit_hex[2 * i + 1]);
-        push_v8(out, (hi << 4) | lo);
-    }
-}
+// v16 (remove the passkey): invariant 13 — the JSON `holder_seed_commit`
+// hex anchor — was removed along with `holder_seed`. The hash circuit no
+// longer derives an enroll-commit target.
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::fields::FieldElement;
-
-    fn count_one_bits(buf: &[Field2_128]) -> usize {
-        buf.iter().filter(|f| **f == Field2_128::ONE).count()
-    }
 
     #[test]
     fn invariant6_pushes_only_offset_bits() {
@@ -164,22 +121,6 @@ mod tests {
         push_invariant5_witness(&mut out, 0, &nonce_hex);
         let expected = SIGNED_CONTENT_LOG_N + NONCE_HEX_LEN * 8 + NONCE_HEX_LEN * 8;
         assert_eq!(out.len(), expected);
-    }
-
-    #[test]
-    fn invariant13_lengths_total_correct() {
-        let mut out = Vec::new();
-        let hex = [b'f'; HOLDER_SEED_COMMIT_HEX_LEN];
-        push_invariant13_witness(&mut out, 0, &hex);
-        // SIGNED_CONTENT_LOG_N + HEX_LEN * 8 (raw) + HEX_LEN * 8 (nibbles) + BYTES * 8 (decoded)
-        let expected = SIGNED_CONTENT_LOG_N
-            + HOLDER_SEED_COMMIT_HEX_LEN * 8
-            + HOLDER_SEED_COMMIT_HEX_LEN * 8
-            + HOLDER_SEED_COMMIT_BYTES * 8;
-        assert_eq!(out.len(), expected);
-        // hex='f' → nibble = 0xF, decoded byte = 0xFF (all ones).
-        let decoded_region = &out[expected - HOLDER_SEED_COMMIT_BYTES * 8..];
-        assert_eq!(count_one_bits(decoded_region), HOLDER_SEED_COMMIT_BYTES * 8);
     }
 
     #[test]
