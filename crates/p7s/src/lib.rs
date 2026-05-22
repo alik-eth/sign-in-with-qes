@@ -15,7 +15,10 @@ mod parser;
 mod verify;
 mod witness;
 
-pub use blob::{to_v16_blobs, PUBLIC_BLOB_LEN, WITNESS_BLOB_LEN};
+pub use blob::{
+    to_v16_blobs, to_v17_privacy_blobs, PUBLIC_BLOB_LEN, PUBLIC_BLOB_LEN_PRIVACY,
+    WITNESS_BLOB_LEN, WITNESS_BLOB_LEN_PRIVACY,
+};
 pub use outputs::{compute_outputs, enroll_nullifier_v12, enroll_nullifier_v13};
 pub use verify::host_verify;
 pub use witness::{build_witness, P7sOffsets, P7sPublicOutputs, P7sWitness};

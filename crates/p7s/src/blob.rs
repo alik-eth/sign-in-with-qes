@@ -55,6 +55,129 @@ pub const WITNESS_BLOB_LEN: usize = 4912;
 /// 32-byte `nullifier` and the 32-byte `enroll_commit` (229 → 165).
 pub const PUBLIC_BLOB_LEN: usize = 165;
 
+// ── Privacy (v17) blob ABI — 3a verification modes ──────────────────
+// The privacy variant drops invariant 12's `enroll_nullifier` output:
+// the public blob loses the 32-byte `enroll_nullifier`. The witness
+// blob is byte-identical to v16's — the privacy circuit retains the
+// natural-person serialNumber validation (commit 17acc8c), so it still
+// witnesses the two `subject_*_offset` u32s. Schema 17 — mutually
+// rejected against v16 at the parser version gate.
+
+/// Wire-format schema version of the privacy blobs (v17, 3a).
+const BLOB_SCHEMA_VERSION_PRIVACY: u32 = 17;
+
+/// Serialized privacy witness-blob length — byte-identical to v16's
+/// [`WITNESS_BLOB_LEN`]. The privacy circuit retains the natural-person
+/// serialNumber gate, so the witness blob keeps both `subject_*_offset`
+/// u32s; only the schema version (17) and the public blob differ.
+pub const WITNESS_BLOB_LEN_PRIVACY: usize = WITNESS_BLOB_LEN;
+
+/// Serialized privacy public-blob length: `4 schema | 32 context_hash |
+/// 32 nonce | 65 issuer_pk`. v16's [`PUBLIC_BLOB_LEN`] minus the
+/// 32-byte `enroll_nullifier`.
+pub const PUBLIC_BLOB_LEN_PRIVACY: usize = PUBLIC_BLOB_LEN - 32;
+
+/// Serialize a parsed [`P7sWitness`] into the privacy `(witness_blob,
+/// public_blob)` pair the Longfellow p7s **privacy** prover consumes
+/// (`longfellow::p7s_zk::privacy::prove_privacy`).
+///
+/// Identical to [`to_v16_blobs`] except: schema version 17; the public
+/// blob omits `enroll_nullifier` (`4 schema | 32 context_hash |
+/// 32 nonce | 65 issuer_pk` = 133 bytes). The witness blob is
+/// byte-identical to v16's — the privacy circuit retains the
+/// natural-person serialNumber validation (commit 17acc8c). The binding
+/// JSON is unchanged across modes; only the absence of the
+/// `enroll_nullifier` public output differs.
+///
+/// # Errors
+/// As [`to_v16_blobs`].
+pub fn to_v17_privacy_blobs(witness: &P7sWitness) -> Result<(Vec<u8>, Vec<u8>), P7sError> {
+    let p7s = &witness.p7s_bytes;
+    let o = &witness.offsets;
+
+    let signed_content =
+        slice(p7s, o.signed_content_start, o.signed_content_len, "signed_content")?;
+    let cert_tbs = slice(p7s, o.cert_tbs_start, o.cert_tbs_len, "cert_tbs")?;
+    let signed_attrs = slice(p7s, o.signed_attrs_start, o.signed_attrs_len, "signed_attrs")?;
+    let nonce_hex = slice(p7s, o.json_nonce_start, o.json_nonce_len, "json_nonce")?;
+    let cert_sig_der = slice(p7s, o.cert_sig_start, o.cert_sig_len, "cert_sig")?;
+    let content_sig_der = slice(p7s, o.content_sig_start, o.content_sig_len, "content_sig")?;
+    // v17 (privacy): no `subject_sn` slice — no stable-ID extraction.
+
+    expect_len(nonce_hex.len(), NONCE_HEX_LEN, "json_nonce hex")?;
+
+    let json_nonce_offset = rel(o.json_nonce_start, o.signed_content_start, "json_nonce")?;
+    let json_context_offset = rel(o.json_context_start, o.signed_content_start, "json_context")?;
+    let json_declaration_offset =
+        rel(o.json_declaration_start, o.signed_content_start, "json_declaration")?;
+
+    let (cert_sig_r, cert_sig_s) = ecdsa_rs(cert_sig_der, "cert signature DER decode failed")?;
+    let (content_sig_r, content_sig_s) =
+        ecdsa_rs(content_sig_der, "content signature DER decode failed")?;
+
+    let message_digest: [u8; 32] = Sha256::digest(signed_content).into();
+
+    // ── witness blob ─────────────────────────────────────────────────
+    let mut w = Vec::with_capacity(WITNESS_BLOB_LEN_PRIVACY);
+    w.extend_from_slice(&BLOB_SCHEMA_VERSION_PRIVACY.to_le_bytes());
+    w.extend_from_slice(&u32_of(witness.context.len(), "context_len")?.to_le_bytes());
+    w.extend_from_slice(&padded(&witness.context, CONTEXT_MAX_BYTES, "context")?);
+    w.extend_from_slice(&u32_of(signed_content.len(), "signed_content_len")?.to_le_bytes());
+    w.extend_from_slice(&padded(signed_content, MAX_SIGNED_CONTENT, "signed_content")?);
+    w.extend_from_slice(&json_nonce_offset.to_le_bytes());
+    w.extend_from_slice(nonce_hex);
+    w.extend_from_slice(&json_context_offset.to_le_bytes());
+    w.extend_from_slice(&json_declaration_offset.to_le_bytes());
+    w.extend_from_slice(&message_digest);
+    w.extend_from_slice(&u32_of(cert_tbs.len(), "cert_tbs_len")?.to_le_bytes());
+    w.extend_from_slice(&u32_of(o.cert_tbs_spki_offset, "cert_tbs_spki_offset")?.to_le_bytes());
+    w.extend_from_slice(&padded(cert_tbs, CERT_TBS_MAX_BYTES, "cert_tbs")?);
+    w.extend_from_slice(&cert_sig_r);
+    w.extend_from_slice(&cert_sig_s);
+    w.extend_from_slice(&u32_of(signed_attrs.len(), "signed_attrs_len")?.to_le_bytes());
+    w.extend_from_slice(&u32_of(o.signed_attrs_md_offset, "signed_attrs_md_offset")?.to_le_bytes());
+    w.extend_from_slice(&padded(signed_attrs, SIGNED_ATTRS_MAX_BYTES, "signed_attrs")?);
+    w.extend_from_slice(&content_sig_r);
+    w.extend_from_slice(&content_sig_s);
+    // v17 (privacy) retains the natural-person serialNumber gate
+    // (commit 17acc8c), so the witness blob keeps both cert-offset
+    // u32s — byte-identical to v16; only the `enroll_nullifier` public
+    // output is dropped (a public-blob change, not a witness-blob one).
+    w.extend_from_slice(
+        &u32_of(o.subject_sn_offset_in_tbs, "subject_sn_offset_in_tbs")?.to_le_bytes(),
+    );
+    w.extend_from_slice(
+        &u32_of(o.subject_dn_start_offset_in_tbs, "subject_dn_start_offset_in_tbs")?
+            .to_le_bytes(),
+    );
+    if w.len() != WITNESS_BLOB_LEN_PRIVACY {
+        return Err(blob_err(format!(
+            "privacy witness blob length {} != {WITNESS_BLOB_LEN_PRIVACY}",
+            w.len()
+        )));
+    }
+
+    // ── public blob ──────────────────────────────────────────────────
+    let context_hash: [u8; 32] = Sha256::digest(&witness.context).into();
+    let nonce = decode_hex::<NONCE_BYTES>(nonce_hex, "json_nonce")?;
+
+    let mut p = Vec::with_capacity(PUBLIC_BLOB_LEN_PRIVACY);
+    p.extend_from_slice(&BLOB_SCHEMA_VERSION_PRIVACY.to_le_bytes());
+    p.extend_from_slice(&context_hash);
+    p.extend_from_slice(&nonce);
+    // v17 (privacy): no `enroll_nullifier` — privacy mode emits no
+    // Sybil-linkable identity output.
+    p.extend_from_slice(&witness.issuer_pk);
+    if p.len() != PUBLIC_BLOB_LEN_PRIVACY {
+        return Err(blob_err(format!(
+            "privacy public blob length {} != {PUBLIC_BLOB_LEN_PRIVACY}",
+            p.len()
+        )));
+    }
+
+    Ok((w, p))
+}
+
 /// Serialize a parsed [`P7sWitness`] into the `(witness_blob,
 /// public_blob)` byte pair the Longfellow p7s v16 prover consumes.
 ///

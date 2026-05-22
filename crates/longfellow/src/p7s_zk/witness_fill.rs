@@ -18,8 +18,7 @@ use crate::{
             push_invariant5_witness, push_invariant6_witness, push_invariant10_witness,
         },
         layout::{
-            CERT_TBS_MAX_BLOCKS, HASH_PUB_TOTAL, MESSAGE_DIGEST_LEN, SIGNED_ATTRS_MAX_BLOCKS,
-            SIG_PUB_TOTAL,
+            CERT_TBS_MAX_BLOCKS, MESSAGE_DIGEST_LEN, SIGNED_ATTRS_MAX_BLOCKS, SIG_PUB_TOTAL,
         },
         mac::{MAC_MESSAGE_BYTES, MAC_VALUES_PER_MESSAGE, TOTAL_MAC_VALUES},
         mac_witness::push_mac_witness,
@@ -98,12 +97,12 @@ pub(crate) fn append_hash_private_region(
     out: &mut Vec<Field2_128>,
     wit: &ParsedWitness,
     ap: &[Field2_128; TOTAL_MAC_VALUES],
+    derive_enroll_nullifier: bool,
 ) -> HashSideShaWitnesses {
-    debug_assert_eq!(
-        out.len(),
-        HASH_PUB_TOTAL,
-        "append_hash_private_region: input must be public-input region only"
-    );
+    // `out` is the public-input region only on entry — `HASH_PUB_TOTAL`
+    // wires for v16, `HASH_PUB_TOTAL_PRIVACY` for the privacy variant
+    // (3a). The prover's `w_hash.len() == num_inputs()` check is the
+    // authoritative length gate once this returns.
 
     // Step 4-6 — context SHA witness.
     let context_real = &wit.context[..wit.context_len as usize];
@@ -188,15 +187,20 @@ pub(crate) fn append_hash_private_region(
 
     // Step 33-34 — enroll_nullifier SHA witness (v13: variable-length
     // stable_id; L is read from the anchor inside `extract_stable_id`).
-    let stable_id = crate::p7s_zk::preimages::extract_stable_id(
-        &wit.cert_tbs,
-        wit.subject_sn_offset_in_tbs as usize,
-    )
-    .expect("subject_sn variable-length window validated by parse_witness_blob");
-    let en_sw = build_enroll_nullifier_sha_witness(stable_id);
-    debug_assert_eq!(en_sw.max_blocks, ENROLL_NULLIFIER_SHA_BLOCKS);
-    push_sha_padded_bytes(out, &en_sw);
-    push_sha_block_witnesses(out, &en_sw);
+    // Skipped by the privacy variant (3a): the privacy circuit keeps
+    // the natural-person serialNumber validation but derives no
+    // `enroll_nullifier`, so it carries no SHA preimage witness.
+    if derive_enroll_nullifier {
+        let stable_id = crate::p7s_zk::preimages::extract_stable_id(
+            &wit.cert_tbs,
+            wit.subject_sn_offset_in_tbs as usize,
+        )
+        .expect("subject_sn variable-length window validated by parse_witness_blob");
+        let en_sw = build_enroll_nullifier_sha_witness(stable_id);
+        debug_assert_eq!(en_sw.max_blocks, ENROLL_NULLIFIER_SHA_BLOCKS);
+        push_sha_padded_bytes(out, &en_sw);
+        push_sha_block_witnesses(out, &en_sw);
+    }
 
     // Step 35 — committed `ap` halves (TOTAL_MAC_VALUES = 8 native EltW).
     for &ap_value in ap.iter() {

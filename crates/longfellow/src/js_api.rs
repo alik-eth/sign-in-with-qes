@@ -190,6 +190,102 @@ pub fn p7s_prove(p7s_bytes: &[u8], challenge: &[u8]) -> Result<P7sProveResult, J
     })
 }
 
+/// Outcome of a real [`p7s_prove_privacy`] run — the privacy-mode (3a)
+/// analogue of [`P7sProveResult`].
+///
+/// There is **no** `enroll_nullifier` getter: privacy mode emits no
+/// Sybil-linkable identity. `public_blob` is the canonical 133-byte
+/// schema-17 privacy blob the server re-verifies against.
+#[wasm_bindgen]
+pub struct P7sPrivacyProveResult {
+    proof: Vec<u8>,
+    public_blob: Vec<u8>,
+    context_hash: Vec<u8>,
+    nonce: Vec<u8>,
+    issuer_pk: Vec<u8>,
+}
+
+#[wasm_bindgen]
+impl P7sPrivacyProveResult {
+    /// Serialized Longfellow privacy proof bytes (schema-17-prefixed).
+    #[wasm_bindgen(getter)]
+    pub fn proof(&self) -> Vec<u8> {
+        self.proof.clone()
+    }
+
+    /// Canonical 133-byte privacy public blob — the statement the
+    /// server verifies the proof against
+    /// (`longfellow::p7s_zk::privacy::verify_privacy`).
+    #[wasm_bindgen(getter)]
+    pub fn public_blob(&self) -> Vec<u8> {
+        self.public_blob.clone()
+    }
+
+    /// `SHA-256(context_bytes)` — invariant 9 (32 bytes).
+    #[wasm_bindgen(getter)]
+    pub fn context_hash(&self) -> Vec<u8> {
+        self.context_hash.clone()
+    }
+
+    /// Freshness nonce from the binding JSON (32 bytes).
+    #[wasm_bindgen(getter)]
+    pub fn nonce(&self) -> Vec<u8> {
+        self.nonce.clone()
+    }
+
+    /// Issuer/root public key (65-byte SEC1 `04 || X || Y`) — a privacy
+    /// circuit public output. The server checks it against its QTSP
+    /// trusted list off-circuit.
+    #[wasm_bindgen(getter)]
+    pub fn issuer_pk(&self) -> Vec<u8> {
+        self.issuer_pk.clone()
+    }
+}
+
+/// Prove a real user `.p7s` in **privacy** mode (3a verification
+/// modes) with the Longfellow p7s privacy prover.
+///
+/// The privacy-mode analogue of [`p7s_prove`]: identical `.p7s`
+/// parsing and witness construction, but it serializes the schema-17
+/// privacy blob pair (133-byte public blob, no `enroll_nullifier`) and
+/// proves against the privacy circuit. The result carries no
+/// nullifier — a privacy login yields no Sybil-linkable identity.
+///
+/// @param {Uint8Array} p7s_bytes - Raw PKCS#7/CMS `.p7s` DER bytes.
+/// @param {Uint8Array} challenge - The verifier-chosen context. Must
+///   equal the `context` field of the QES-signed binding JSON.
+/// @returns {P7sPrivacyProveResult}
+#[wasm_bindgen(skip_jsdoc)]
+pub fn p7s_prove_privacy(
+    p7s_bytes: &[u8],
+    challenge: &[u8],
+) -> Result<P7sPrivacyProveResult, JsError> {
+    // 1. Parse the `.p7s` and build the offsets-based witness — the
+    //    binding JSON is mode-agnostic, identical to `p7s_prove`.
+    let witness = p7s::build_witness(p7s_bytes, challenge)
+        .map_err(|e| JsError::new(&format!("build_witness: {e}")))?;
+
+    // 2. Serialize the schema-17 privacy witness/public blob pair.
+    let (witness_blob, public_blob) = p7s::to_v17_privacy_blobs(&witness)
+        .map_err(|e| JsError::new(&format!("privacy blob serialization: {e}")))?;
+
+    // 3. Run the Longfellow privacy prover over the blob pair.
+    let proof = crate::p7s_zk::privacy::prove_privacy(&witness_blob, &public_blob)
+        .map_err(|e| JsError::new(&format!("privacy prove: {e:#}")))?;
+
+    // 4. Decode the public outputs back out of the privacy public blob.
+    let parsed = crate::p7s_zk::privacy::parse_public_blob_privacy(&public_blob)
+        .map_err(|e| JsError::new(&format!("parse privacy public blob: {e:#}")))?;
+
+    Ok(P7sPrivacyProveResult {
+        proof,
+        public_blob,
+        context_hash: parsed.context_hash.to_vec(),
+        nonce: parsed.nonce.to_vec(),
+        issuer_pk: parsed.issuer_pk.to_vec(),
+    })
+}
+
 /// Current wasm linear-memory size in bytes. wasm memory only ever grows,
 /// so reading this immediately after a prove yields that run's peak.
 #[wasm_bindgen]

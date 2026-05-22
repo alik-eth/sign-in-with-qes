@@ -57,6 +57,32 @@ pub fn p7s_circuit_decompressed() -> &'static [u8] {
         .as_slice()
 }
 
+/// Raw zstd-compressed bytes of the **privacy** p7s circuit binary
+/// (3a verification modes, schema 17).
+///
+/// Same back-to-back layout as [`P7S_CIRCUIT_ZST`] —
+/// `Circuit::<Field2_128>` (hash) + `Circuit::<FieldP256>` (sig) — but
+/// the hash circuit is the privacy variant: invariant 12
+/// (`enroll_nullifier`) and its 256-wire public output are removed
+/// (`kHashPubTotal` 778 → 522). The sig circuit is byte-identical to
+/// v16. Built offline by the C++ `p7s_dump_privacy_circuits` entry in
+/// `vendor/longfellow-zk/lib/circuits/p7s/p7s_zk_privacy.cc`.
+pub static P7S_CIRCUIT_PRIVACY_ZST: &[u8] =
+    include_bytes!("../circuits/p7s_circuit_privacy.bin.zst");
+
+/// Decompress and cache the privacy p7s circuit bytes.
+///
+/// Privacy analogue of [`p7s_circuit_decompressed`]; see that function
+/// for the caching and `prover`-feature-gating rationale.
+#[cfg(feature = "prover")]
+pub fn p7s_circuit_privacy_decompressed() -> &'static [u8] {
+    use std::sync::OnceLock;
+    static CACHE: OnceLock<Vec<u8>> = OnceLock::new();
+    CACHE
+        .get_or_init(|| zstd_decode(P7S_CIRCUIT_PRIVACY_ZST))
+        .as_slice()
+}
+
 /// Raw zstd-compressed bytes of the mdoc circuit binary.
 ///
 /// Layout: `Circuit::<FieldP256>` (signature) + `Circuit::<Field2_128>`

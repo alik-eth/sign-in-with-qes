@@ -435,7 +435,7 @@ pub(crate) fn build_sig_public_region(
 /// `j % 8` of byte `(255 - j) / 8` of the 32-byte digest. Big-endian-byte
 /// / LSB-bit ordering — matches FlatSHA256Circuit's `assert_hash` layout.
 /// C++ source: `p7s_zk.cc:1571 push_target`.
-fn push_target_be(out: &mut [Field2_128; 256], digest: &[u8; 32]) {
+pub(crate) fn push_target_be(out: &mut [Field2_128; 256], digest: &[u8; 32]) {
     for j in 0..256 {
         let byte_idx = (255 - j) / 8;
         let bit_idx = j % 8;
@@ -447,7 +447,10 @@ fn push_target_be(out: &mut [Field2_128; 256], digest: &[u8; 32]) {
 /// Byte-by-byte LSB-first bit decomposition. Each byte expands into
 /// 8 wires `[bit0, bit1, ..., bit7]`. Matches C++ `push_v8`
 /// (`p7s_zk.cc:1559`) / `push_pk_public` / `push_nonce_public`.
-fn push_bytes_lsb_first<const N_BITS: usize>(out: &mut [Field2_128; N_BITS], bytes: &[u8]) {
+pub(crate) fn push_bytes_lsb_first<const N_BITS: usize>(
+    out: &mut [Field2_128; N_BITS],
+    bytes: &[u8],
+) {
     debug_assert_eq!(bytes.len() * 8, N_BITS);
     for (i, &byte) in bytes.iter().enumerate() {
         for bit_idx in 0..8 {

@@ -175,7 +175,7 @@ impl P7sZkProver {
             cert_sw: _cert_sw,
             e_digest_be,
             e2_digest_be,
-        } = append_hash_private_region(&mut w_hash, &wit, &ap);
+        } = append_hash_private_region(&mut w_hash, &wit, &ap, /*derive_enroll_nullifier=*/ true);
 
         // Sanity: hash circuit total wire count.
         if w_hash.len() != self.hash_circuit.num_inputs() {

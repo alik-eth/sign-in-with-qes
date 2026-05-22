@@ -112,17 +112,30 @@ impl<'a> Reader<'a> {
 /// anchor, trailing bytes); the C++ side surfaces these as
 /// `P7S_INVALID_INPUT`.
 pub fn parse_witness_blob(blob: &[u8]) -> Result<ParsedWitness, anyhow::Error> {
+    parse_witness_blob_with_version(blob, BLOB_SCHEMA_VERSION)
+}
+
+/// Parse a witness blob against a caller-specified schema version.
+/// Backs both [`parse_witness_blob`] (v16) and the privacy variant
+/// (`crate::p7s_zk::privacy`, schema 17): the witness-blob byte layout
+/// is identical across the two modes — the privacy circuit retains the
+/// natural-person serialNumber validation, so only the version gate
+/// differs.
+pub(crate) fn parse_witness_blob_with_version(
+    blob: &[u8],
+    expected_version: u32,
+) -> Result<ParsedWitness, anyhow::Error> {
     if blob.is_empty() {
         return Err(anyhow!("empty witness blob"));
     }
     let mut r = Reader::new(blob);
 
     let version = r.read_u32_le().context("witness: schema version")?;
-    if version != BLOB_SCHEMA_VERSION {
+    if version != expected_version {
         return Err(anyhow!(
             "witness schema version mismatch: got {}, want {}",
             version,
-            BLOB_SCHEMA_VERSION
+            expected_version
         ));
     }
 
