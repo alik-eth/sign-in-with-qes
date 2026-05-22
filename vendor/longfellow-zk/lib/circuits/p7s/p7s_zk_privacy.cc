@@ -15,15 +15,18 @@
 //
 // Delta vs. v16 (`p7s_zk.cc`):
 //   * `enroll_nullifier` v256 public output — DELETED.
-//   * invariant 12's SHA preimage buffer + block witnesses — DELETED.
-//   * the stable-ID (X.520 serialNumber) extraction that fed it —
-//     window routing, the 7-byte DER anchor assertions, the
-//     `S == L + 7` length link, the ETSI `[A-Z]{5}-` natural-person
-//     prefix check, and the subject/issuer dual-match range check —
-//     DELETED. A privacy circuit must not extract the holder's
-//     national identifier.  NOTE: this also drops the natural-person
-//     gate; if privacy mode must still reject organisational seal
-//     certs, that is a dedicated future invariant, not in 3a scope.
+//   * invariant 12's `enroll_nullifier` DERIVATION (the SHA preimage
+//     buffer + block witnesses + assert_message_hash) — DELETED. The
+//     X.520 serialNumber is no longer hashed, derived, or emitted.
+//   * the ETSI `[A-Z]{5}-` natural-person prefix check on the X.520
+//     serialNumber — RETAINED as a standalone natural-person
+//     invariant: window routing + the 7-byte DER anchor + the
+//     `S == L + 7` length link + the ETSI prefix assertion + the
+//     subject/issuer dual-match range check. `eidas-qes-personhood`
+//     must mean a real human, so an organisational-seal cert (no
+//     natural-person serialNumber) is rejected. The serialNumber
+//     bytes stay a private internal witness — constrained by the
+//     prefix check, never extracted, derived, or emitted.
 //   * `kBlobSchemaVersion` 16 -> 17; transcript seed
 //     "p7s-16-hash" -> "p7s-17-hash".
 //   * hash-circuit public inputs: 778 -> 522. The sig circuit is
@@ -377,9 +380,29 @@ constexpr uint8_t kSpkiP256Prefix[kSpkiPrefixLen] = {
                                                    //                unused=0)
 };
 
-// v17 (privacy variant): the X.520 serialNumber DER anchor
-// (kSubjectSnAnchor / kSubjectSnAnchorConstIdx) is DELETED — the
-// privacy circuit performs no stable-ID extraction.
+// 9-byte X.520 serialNumber attribute DER prefix. Of the 9 bytes only
+// 7 are truly constant — the SEQUENCE tag `30` (index 0), the OID
+// `06 03 55 04 05` (indices 2..6), and the PrintableString tag `13`
+// (index 7). The two length bytes are `S` (index 1, ATV SEQUENCE
+// content length = L + 7) and `L` (index 8, PrintableString value
+// length); the circuit asserts only the 7 constant bytes and binds
+// `S == L + 7` separately. v17 (privacy) RETAINS this anchor — the
+// natural-person invariant routes a window over it and asserts the
+// ETSI `[A-Z]{5}-` prefix; only the enroll_nullifier DERIVATION that
+// v16 layered on top is removed.
+constexpr uint8_t kSubjectSnAnchor[kSubjectSnAnchorLen] = {
+    0x30, 0x17,                                    // ATV SEQUENCE (l=S; 0x17=23
+                                                   //              for L=16)
+    0x06, 0x03, 0x55, 0x04, 0x05,                  // OID 2.5.4.5 (serialNumber)
+    0x13, 0x10,                                    // PrintableString (l=L;
+                                                   //              0x10=16)
+};
+
+// Indices within the 9-byte anchor of the 7 TRULY CONSTANT bytes:
+// tag 0x30, OID 06 03 55 04 05, tag 0x13. Indices 1 (S) and 8 (L) are
+// length-dependent and excluded — bound via `S == L + 7` and
+// `kStableIdMinLen <= L <= kStableIdMaxLen` instead.
+constexpr size_t kSubjectSnAnchorConstIdx[7] = {0, 2, 3, 4, 5, 6, 7};
 
 // 17-byte CMS messageDigest attribute DER prefix (RFC 5652). Fixed for
 // all CMS SignedData whose messageDigest is SHA-256 (all modern CAdES
@@ -843,11 +866,23 @@ std::unique_ptr<Circuit<F>> build_hash_circuit() {
     e2_digest_bytes[i] = lc.template vinput<8>();
   }
 
-  // v17 (privacy variant): the stable-ID extraction offsets
-  // (`subject_sn_offset`, `subject_dn_start_offset`) and invariant
-  // 12's `enroll_nullifier_input` SHA preimage buffer + its block
-  // witnesses are all DELETED — the privacy circuit extracts no X.520
-  // serialNumber from cert_tbs and computes no enroll_nullifier.
+  // Natural-person invariant — stable-ID locator offsets (host-
+  // witnessed, PRIVATE witness inputs). v17 (privacy) RETAINS these:
+  // the privacy circuit still asserts the holder cert carries an ETSI
+  // natural-person serialNumber; it just no longer DERIVES an
+  // enroll_nullifier from it.
+  //   subject_sn_offset       offset of the 9-byte X.520 serialNumber
+  //                           DER anchor within cert_tbs.
+  //   subject_dn_start_offset offset of the outer Subject DN SEQUENCE
+  //                           within cert_tbs — feeds the dual-match
+  //                           range check.
+  auto subject_sn_offset = lc.template vinput<kCertTbsLenBits>();
+  auto subject_dn_start_offset = lc.template vinput<kCertTbsLenBits>();
+
+  // v17 (privacy variant): invariant 12's `enroll_nullifier_input` SHA
+  // preimage buffer + block witnesses are DELETED — no enroll_nullifier
+  // is derived. The serialNumber bytes are constrained only by the
+  // natural-person prefix check below, never hashed into an output.
 
   // MAC witness (prover's `ap` halves). Four bound messages:
   //   0: e            = SHA-256(cert_tbs)
@@ -1051,14 +1086,92 @@ std::unique_ptr<Circuit<F>> build_hash_circuit() {
     spki_y_v256_mac[j] = spki_window[kSpkiYStart + be_byte_idx][bit_idx];
   }
 
-  // v17 (privacy variant): the stable-ID (X.520 serialNumber)
-  // extraction — window routing, the 7-byte DER anchor assertions, the
-  // `S == L + 7` length link, the ETSI `[A-Z]{5}-` natural-person
-  // prefix check, and the subject/issuer dual-match range check — and
-  // invariant 12 (the enroll_nullifier SHA preimage +
-  // assert_message_hash) are all DELETED. The privacy circuit derives
-  // no identity from cert_tbs; cert_tbs is still fully ECDSA-verified
-  // by invariant 1 (sig circuit) and SPKI-bound by the MAC below.
+  // === Natural-person invariant (3a privacy mode) ==========================
+  // The privacy proof must attest the holder is a NATURAL PERSON, not an
+  // organisational seal — otherwise the `eidas-qes-personhood` acr would
+  // overclaim. v16 layered `enroll_nullifier` on top of the X.520
+  // serialNumber; v17 keeps the serialNumber *validation* (the ETSI
+  // natural-person shape check) and drops only the nullifier derivation
+  // + its public output. The serialNumber bytes are routed and
+  // constrained internally — never extracted, derived, or emitted.
+  //
+  // Step 1: route a max-size window `9 + kStableIdMaxLen` (= 46) from
+  // cert_tbs at `subject_sn_offset`. The 9-byte DER anchor + the
+  // variable-length PrintableString value occupy a contiguous range.
+  std::vector<typename LC::v8> sn_window(kSubjectSnWindowLen);
+  routing.template shift<typename LC::v8, kCertTbsLenBits>(
+      subject_sn_offset, kSubjectSnWindowLen, sn_window.data(),
+      kCertTbsMaxBytes, cert_tbs.data(), zz, /*unroll=*/3);
+
+  // Step 2: assert ONLY the 7 truly-constant DER anchor bytes
+  // (`30`, `06 03 55 04 05`, `13`). Without this the prover could aim
+  // the shifter at arbitrary bytes of cert_tbs whose first bytes
+  // coincidentally spell the X.520 serialNumber ATV shape. The two
+  // length bytes `S` (index 1) and `L` (index 8) are NOT asserted
+  // here — they are length-dependent and bound below.
+  for (size_t k = 0; k < 7; ++k) {
+    size_t idx = kSubjectSnAnchorConstIdx[k];
+    typename LC::v8 anchor_byte = lc.template vbit<8>(kSubjectSnAnchor[idx]);
+    breq.assert_eq(&sn_window[idx], &anchor_byte, 1);
+  }
+
+  // Step 2b: variable length wire. `L := sn_window[8]` is the
+  // PrintableString value length and `S := sn_window[1]` is the ATV
+  // SEQUENCE content length — both are routed bytes of the
+  // ECDSA-verified `cert_tbs`, not free witnesses, so they cannot be
+  // forged without breaking the cert signature (invariant 1).
+  //   * `S == L + 7` links the two DER length bytes (v8 addition; for
+  //     the in-range L the sum never overflows 8 bits).
+  //   * `kStableIdMinLen <= L <= kStableIdMaxLen` range-checks L so the
+  //     ETSI prefix bytes below sit inside the asserted value.
+  const typename LC::v8& sn_len_l = sn_window[8];   // L
+  const typename LC::v8& sn_len_s = sn_window[1];   // S
+  {
+    typename LC::v8 l_plus_7 = lc.vadd(sn_len_l, uint64_t{7});
+    lc.vassert_eq(sn_len_s, l_plus_7);
+    // kStableIdMinLen <= L  <=>  NOT (L < kStableIdMinLen).
+    lc.assert1(lc.lnot(lc.vlt(sn_len_l, uint64_t{kStableIdMinLen})));
+    // L <= kStableIdMaxLen.
+    lc.assert1(lc.vleq(sn_len_l, uint64_t{kStableIdMaxLen}));
+  }
+
+  // Step 2c: ETSI natural-person semantics validation — THE privacy
+  // personhood gate. An X.520 serialNumber is only an ETSI tax/person
+  // identifier when it has the EN 319 412-1 shape
+  // `{3-char type}{2-char country}-…`. Reject proprietary / org
+  // serialNumbers (e.g. an OID-shaped value) by asserting on the value
+  // `v = sn_window[9..]`:
+  //   * `v[5] == '-'` (0x2D) — the type/country / value delimiter.
+  //   * `v[0..5]` are all uppercase ASCII letters `A`-`Z`.
+  // The min-length floor (kStableIdMinLen = 8) guarantees indices
+  // 9..15 are within the asserted value.
+  {
+    typename LC::v8 dash = lc.template vbit<8>(0x2D);
+    breq.assert_eq(&sn_window[kSubjectSnAnchorLen + 5], &dash, 1);
+    for (size_t i = 0; i < 5; ++i) {
+      const typename LC::v8& c = sn_window[kSubjectSnAnchorLen + i];
+      // 'A' (0x41) <= c <= 'Z' (0x5A).
+      lc.assert1(lc.lnot(lc.vlt(c, uint64_t{0x41})));
+      lc.assert1(lc.vleq(c, uint64_t{0x5A}));
+    }
+  }
+
+  // Step 3: dual-match range check. The identical 9-byte anchor also
+  // appears at the ISSUER DN's serialNumber attribute (a QTSP's
+  // registration code fits the same X.520 ATV shape). Without this
+  // check a prover could satisfy the natural-person gate by pointing
+  // `subject_sn_offset` at the ISSUER's serialNumber — proving nothing
+  // about the holder. Enforce `subject_sn_offset >
+  // subject_dn_start_offset` on-wire: the issuer DN ends BEFORE the
+  // subject DN starts (Issuer → Validity → Subject order), so any
+  // offset <= subject_dn_start_offset points at the issuer DN or
+  // earlier TBS fields — never at the holder's serialNumber.
+  lc.assert1(lc.vlt(subject_dn_start_offset, subject_sn_offset));
+
+  // v17 (privacy variant): invariant 12's enroll_nullifier SHA preimage
+  // + assert_message_hash + its v256 public output are DELETED — the
+  // serialNumber above feeds ONLY the natural-person prefix check; it
+  // is never hashed, derived, or emitted.
 
   // Task 29 / 26 — cross-field MAC binding to (e, e2, SPKI_X, SPKI_Y).
   // Digest views — byte-identical to the flatsha views (same wires,
