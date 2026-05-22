@@ -49,6 +49,7 @@ add_library(p7s_circuit_dump STATIC
   ${VENDOR_LIB}/circuits/sha/sha256_constants.cc
   ${VENDOR_LIB}/circuits/p7s/p7s_circuit.cc
   ${VENDOR_LIB}/circuits/p7s/p7s_zk.cc
+  ${VENDOR_LIB}/circuits/p7s/p7s_zk_privacy.cc
   ${VENDOR_LIB}/circuits/p7s/sub/byte_range_eq.cc
   ${VENDOR_LIB}/circuits/p7s/sub/declaration_whitelist.cc
   ${VENDOR_LIB}/circuits/p7s/sub/p7s_signature.cc
