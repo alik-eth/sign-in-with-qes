@@ -15,10 +15,12 @@
 //! The source `.qkb.p7s` fixture is mode-agnostic (the binding JSON is
 //! identical across modes) so the v16 fixture drives the privacy KAT.
 
+use longfellow::circuit_data::p7s_circuit_privacy_decompressed;
 use longfellow::p7s_zk::parse_public_blob;
 use longfellow::p7s_zk::privacy::{
     BLOB_SCHEMA_VERSION_PRIVACY, PUBLIC_BLOB_LEN_PRIVACY, WITNESS_BLOB_LEN_PRIVACY,
-    parse_public_blob_privacy, parse_witness_blob_privacy, prove_privacy, verify_privacy,
+    parse_public_blob_privacy, parse_witness_blob_privacy, prove_privacy,
+    prove_privacy_with_circuit, verify_privacy, verify_privacy_with_circuit,
 };
 
 /// TestAnchorA synthetic source — the same 2-cert fixture the v16 blob
@@ -33,6 +35,58 @@ fn serialize_privacy() -> (Vec<u8>, Vec<u8>) {
     let witness = p7s::build_witness(SOURCE_P7S, CONTEXT)
         .expect("build_witness on the TestAnchorA fixture");
     p7s::to_v17_privacy_blobs(&witness).expect("to_v17_privacy_blobs")
+}
+
+/// Golden privacy witness blob — 4912 B (`circuit-tool`'s privacy
+/// smoke gate `include_bytes!`s this).
+const GOLDEN_PRIVACY_WITNESS: &[u8] =
+    include_bytes!("fixtures/p7s/blobs/testanchor_a_privacy_witness.bin");
+/// Golden privacy public blob — 133 B.
+const GOLDEN_PRIVACY_PUBLIC: &[u8] =
+    include_bytes!("fixtures/p7s/blobs/testanchor_a_privacy_public.bin");
+
+/// Regeneration tool — overwrites the committed golden privacy
+/// fixtures from the current `to_v17_privacy_blobs` output. Run
+/// explicitly after a deliberate schema change:
+/// `cargo test -p longfellow --release --test p7s_privacy_blob_kat -- --ignored regenerate`.
+///
+/// The witness/public blobs are deterministic — the `(fixture,
+/// context)` pair fully determines the bytes, so a no-op re-run yields
+/// no `git diff`. No proof fixture is written: Ligero's ZK blinding
+/// makes proof bytes non-deterministic, and the `circuit-tool` privacy
+/// smoke gate proves freshly anyway.
+#[test]
+#[ignore = "regen tool — run explicitly with --release --ignored regenerate"]
+fn regenerate_privacy_golden_blobs() {
+    let (witness_blob, public_blob) = serialize_privacy();
+    std::fs::write(
+        "tests/fixtures/p7s/blobs/testanchor_a_privacy_witness.bin",
+        &witness_blob,
+    )
+    .expect("write golden privacy witness blob");
+    std::fs::write(
+        "tests/fixtures/p7s/blobs/testanchor_a_privacy_public.bin",
+        &public_blob,
+    )
+    .expect("write golden privacy public blob");
+}
+
+#[test]
+fn witness_blob_matches_golden_byte_for_byte() {
+    let (witness_blob, _) = serialize_privacy();
+    assert_eq!(
+        witness_blob, GOLDEN_PRIVACY_WITNESS,
+        "privacy witness blob drifted from the golden fixture",
+    );
+}
+
+#[test]
+fn public_blob_matches_golden_byte_for_byte() {
+    let (_, public_blob) = serialize_privacy();
+    assert_eq!(
+        public_blob, GOLDEN_PRIVACY_PUBLIC,
+        "privacy public blob drifted from the golden fixture",
+    );
 }
 
 #[test]
@@ -134,5 +188,25 @@ fn privacy_prove_chain_proves_and_verifies_a_real_p7s() {
     assert_eq!(outputs.context_hash, parsed.context_hash);
     assert_eq!(outputs.nonce, parsed.nonce);
     assert_eq!(outputs.issuer_pk, parsed.issuer_pk);
+    assert_eq!(outputs.issuer_pk[0], 0x04, "issuer_pk is a SEC1 uncompressed point");
+}
+
+/// Prove + verify against an **explicit decompressed circuit blob** via
+/// [`prove_privacy_with_circuit`] / [`verify_privacy_with_circuit`] —
+/// the entry points the `circuit-tool` privacy smoke gate (#59) uses to
+/// exercise a freshly-dumped circuit rather than the embedded asset.
+#[test]
+#[ignore = "long-running ECDSA proving (~5 s release / ~30 s debug) — \
+            run with --release --ignored --test-threads=1"]
+fn prove_and_verify_against_explicit_circuit_bytes() {
+    let circuit = p7s_circuit_privacy_decompressed();
+    let (witness_blob, public_blob) = serialize_privacy();
+
+    let proof = prove_privacy_with_circuit(circuit, &witness_blob, &public_blob)
+        .expect("prove_privacy_with_circuit");
+    assert_eq!(proof[0], 17, "privacy proof schema-version prefix is 17");
+
+    let outputs = verify_privacy_with_circuit(circuit, &public_blob, &proof)
+        .expect("verify_privacy_with_circuit accepts the proof");
     assert_eq!(outputs.issuer_pk[0], 0x04, "issuer_pk is a SEC1 uncompressed point");
 }

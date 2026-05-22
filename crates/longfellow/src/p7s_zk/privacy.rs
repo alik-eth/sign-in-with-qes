@@ -630,7 +630,25 @@ mod prove_impl {
     ) -> Result<P7sPrivacyPublicOutputs, anyhow::Error> {
         verify_privacy_with(privacy_verifier()?, public_blob, proof)
     }
+
+    /// Stateless privacy prove against caller-supplied **decompressed**
+    /// `[hash || sig]` privacy-circuit bytes. The prover twin of
+    /// [`verify_privacy_with_circuit`]. Unlike [`prove_privacy`] — which
+    /// proves against the embedded, cached asset — this proves against
+    /// an explicit circuit blob, so the `circuit-tool` smoke gate can
+    /// prove against a **freshly-dumped** circuit (validating the
+    /// regeneration end-to-end, not just the committed asset).
+    pub fn prove_privacy_with_circuit(
+        circuit_bytes: &[u8],
+        witness_blob: &[u8],
+        public_blob: &[u8],
+    ) -> Result<Vec<u8>, anyhow::Error> {
+        let (hash_params, sig_params) = derive_privacy_params(circuit_bytes)?;
+        let prover = P7sZkProver::new(circuit_bytes, hash_params, sig_params)
+            .context("privacy prove: P7sZkProver::new failed")?;
+        prove_privacy_with(&prover, witness_blob, public_blob)
+    }
 }
 
 #[cfg(feature = "prover")]
-pub use prove_impl::{prove_privacy, verify_privacy};
+pub use prove_impl::{prove_privacy, prove_privacy_with_circuit, verify_privacy};
