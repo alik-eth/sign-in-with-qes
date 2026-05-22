@@ -11,8 +11,6 @@ pub struct Config {
     pub database_url: String,
     /// How long an issued challenge stays valid, in seconds.
     pub challenge_ttl_secs: i64,
-    /// How long an issued session stays valid, in seconds.
-    pub session_ttl_secs: i64,
     /// Origin of the `@siwq/web` frontend, allowed by CORS.
     pub web_origin: String,
     /// Filesystem path to the built `@siwq/web` bundle (`SIWQ_WEB_DIST`).
@@ -79,7 +77,6 @@ impl Config {
             bind_addr: env_or("SIWQ_BIND", "127.0.0.1:8787"),
             database_url: env_or("SIWQ_DATABASE_URL", "sqlite://siwq.db"),
             challenge_ttl_secs: env_parse("SIWQ_CHALLENGE_TTL_SECS", 300),
-            session_ttl_secs: env_parse("SIWQ_SESSION_TTL_SECS", 86_400),
             web_origin: env_or("SIWQ_WEB_ORIGIN", "http://localhost:5173"),
             web_dist: env_or("SIWQ_WEB_DIST", "apps/web/dist"),
             dev_mode,
@@ -97,7 +94,6 @@ impl Config {
             bind_addr: "127.0.0.1:0".into(),
             database_url: "sqlite::memory:".into(),
             challenge_ttl_secs: 300,
-            session_ttl_secs: 86_400,
             web_origin: "http://localhost:5173".into(),
             web_dist: "apps/web/dist".into(),
             dev_mode: false,
