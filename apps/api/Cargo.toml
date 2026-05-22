@@ -42,10 +42,13 @@ sha2 = "0.10"
 hmac = "0.12"
 rand = "0.9"
 
+# ES256 JWT — OIDC ID-token signing (2a).
+jsonwebtoken = "9"
+
 # X.509 trusted-list + path validation (Task #6 — off-circuit anchor design).
 x509-cert = "0.2"
 der = { version = "0.7", features = ["alloc", "oid"] }
-p256 = { version = "0.13", default-features = false, features = ["ecdsa"] }
+p256 = { version = "0.13", default-features = false, features = ["ecdsa", "pem", "std"] }
 
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite"] }
 

@@ -17,6 +17,7 @@ pub mod config;
 pub mod db;
 pub mod error;
 pub mod handlers;
+pub mod oidc;
 pub mod pairwise;
 pub mod public_blob;
 pub mod registry;
