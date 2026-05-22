@@ -1,11 +1,14 @@
 # @siwq/api — Sign in with QES verification backend
 
-A native **Rust** service (Axum + Tokio + SQLite) that verifies the
-client-side Longfellow ZK proof, validates the issuer against an EU QTSP
-trusted list, and runs the enrollment registry.
+A native **Rust** service (Axum + Tokio + SQLite) — a standards-compliant
+**OpenID Connect provider**. A relying party logs a user in via a QES: the
+service verifies the client-side Longfellow ZK proof, validates the issuer
+against an EU QTSP trusted list, resolves the human to a pairwise
+pseudonym, and issues an ES256 ID token.
 
 It never receives the raw QES — only the proof and its public outputs
-(`nonce`, `enroll_nullifier`, `issuer_pk`, …).
+(`nonce`, `enroll_nullifier`, `issuer_pk`, …); the relying party receives a
+pairwise `sub` and a QES assurance claim, never identity.
 
 ## Why native Rust
 
@@ -18,35 +21,50 @@ run on a blocking thread pool. No WASM bridge, no subprocess, no FFI.
 
 ## API
 
-`proof` and `public_blob` travel as **base64 strings** in JSON. Error
-responses are JSON `{ "error": "<message>" }`.
+The OpenID Connect surface — the OAuth 2.0 authorization-code flow with
+mandatory PKCE `S256`. `proof` and `public_blob` travel as **base64
+strings** in JSON; error responses are JSON `{ "error": "<message>" }`.
 
 | Method & path | Body | Success response |
 |---|---|---|
+| `GET /.well-known/openid-configuration` | — | OIDC discovery document |
+| `GET /.well-known/jwks.json` | — | JWK Set — the ES256 ID-token signing key |
+| `GET /authorize` | query: `client_id`, `redirect_uri`, `response_type=code`, `scope=openid`, `state`, `nonce`, `code_challenge`, `code_challenge_method=S256` | `200` — the QES login UI |
+| `POST /authorize/verify` | `{ client_id, redirect_uri, state, nonce, code_challenge, challenge_id, proof, public_blob }` | `302` → `redirect_uri?code&state` |
+| `POST /token` | form: `grant_type=authorization_code`, `code`, `client_id`, `code_verifier` | `{ access_token, token_type, expires_in, id_token }` |
+| `GET /userinfo` | — (Bearer access token) | `{ sub }` |
 | `POST /auth/challenge` | — | `{ challenge_id, nonce, context, expires_at }` |
-| `POST /auth/verify` | `{ challenge_id, proof, public_blob }` | `{ session_token, account_id, is_new_account, expires_at, enroll_nullifier }` |
-| `GET /session` | — (Bearer token / `siwq_session` cookie) | `{ account_id, created_at, expires_at }` |
-| `POST /auth/logout` | — (Bearer token / cookie) | `{ status: "ok" }` |
 | `GET /healthz` | — | `{ status: "ok" }` |
 
-`POST /auth/verify` status codes: `200` accepted · `400` malformed input
-or freshness mismatch · `401` proof cryptographically rejected · **`403`
-proof valid but issuer not trusted** · `404/409/410` challenge unknown /
-used / expired.
+`GET /authorize` rejects an unknown `client_id` or an unregistered
+`redirect_uri` with a `400` hard-error page — **never** a redirect (the
+open-redirect guard); any other invalid parameter redirects to
+`redirect_uri` with an OAuth `error`. `POST /token` errors are RFC 6749
+JSON (`invalid_grant`, `unsupported_grant_type`).
 
-### Verification flow (`POST /auth/verify`)
+> The pre-2a `POST /auth/verify`, `GET /session`, and `POST /auth/logout`
+> routes are **retired** — the standalone-session model is replaced by the
+> OIDC authorization-code flow. `POST /auth/challenge` remains: it issues
+> the QES freshness challenge the `/authorize` login page binds into a
+> proof.
 
-1. Decode `proof` / `public_blob` from base64.
-2. Parse the public blob — v16 schema, 165 bytes (`context_hash`, `nonce`,
-   `enroll_nullifier`, `issuer_pk`) — via the single-source-of-truth
-   `public_blob` module; no raw offsets anywhere else.
-3. Atomically load + single-use-consume the referenced challenge.
-4. Assert the proof's `nonce` and `context_hash` match the issued
-   challenge (freshness / replay defense).
+### The proof-submission flow (`POST /authorize/verify`)
+
+1. Re-validate `client_id` + `redirect_uri` against the relying-party
+   registry — exact-match (an unverified URI is never a redirect target).
+2. Decode `proof` / `public_blob` from base64; parse the public blob —
+   v16 schema, 165 bytes (`context_hash`, `nonce`, `enroll_nullifier`,
+   `issuer_pk`) — via the single-source-of-truth `public_blob` module.
+3. Atomically load + single-use-consume the referenced QES challenge.
+4. Assert the proof's `nonce` and `context_hash` match the challenge
+   (freshness / replay defense).
 5. Verify the ZK proof with the Longfellow verifier.
 6. **Validate `issuer_pk` against the EU QTSP trusted list** (see below).
-7. Resolve `enroll_nullifier` → account (create on first sight).
-8. Issue a session.
+7. Resolve `enroll_nullifier` → `account_key`; mint the per-relying-party
+   pairwise `sub`.
+8. Mint a single-use authorization `code` and `302`-redirect to the
+   relying party. Any failure after step 1 redirects instead with
+   `error=access_denied`.
 
 ## Trusted list + X.509 path validation
 
@@ -54,8 +72,8 @@ The v14 off-circuit anchor design removed trusted-issuer checking from the
 ZK circuit — the circuit only proves the signer cert chains under
 `issuer_pk`, **not** that `issuer_pk` is a trusted CA. A self-signed cert
 yields a perfectly valid proof, so this check (`src/trust.rs`) is
-load-bearing: it is the only thing between a self-signed cert and a
-session.
+load-bearing: it is the only thing between a self-signed cert and an
+OIDC login.
 
 `TrustedList::validate_issuer` looks up the store certificate whose public
 key is `issuer_pk`, then path-builds up to a designated trust anchor. At
@@ -67,8 +85,9 @@ violations, and certification-path loops. Certificates are additionally
 hardened at parse time — anything that is not a P-256 / `ecdsa-with-SHA256`
 certificate, or whose outer `signatureAlgorithm` disagrees with
 `tbsCertificate.signature`, is refused before it can enter the store. A
-valid proof with an untrusted issuer is
-**`403 { "error": "issuer not trusted" }`**.
+cryptographically valid proof with an untrusted issuer is refused — the
+`/authorize` flow redirects to the relying party with
+`error=access_denied`.
 
 The store is hand-curated today (the embedded TestAnchorA QTSP root in
 `trusted/`); the `DER`-in / `TrustedList`-out shape is source-agnostic so
@@ -98,7 +117,7 @@ per-relying-party pseudonymous `sub`), `authorization_codes`,
 
 ```sh
 cargo run -p siwq-api          # or: pnpm --filter @siwq/api dev
-cargo test -p siwq-api         # end-to-end tests (real verifier + fixtures)
+cargo test -p siwq-api         # unit + integration tests (real verifier + fixtures)
 ```
 
 ### Configuration (environment)
@@ -108,11 +127,19 @@ cargo test -p siwq-api         # end-to-end tests (real verifier + fixtures)
 | `SIWQ_BIND` | `127.0.0.1:8787` | HTTP listen address. A loopback value binds **both** IPv4 and IPv6 loopback, so a browser's `http://localhost` reaches it whichever family `localhost` resolves to. |
 | `SIWQ_DATABASE_URL` | `sqlite://siwq.db` | SQLx SQLite URL |
 | `SIWQ_CHALLENGE_TTL_SECS` | `300` | Challenge validity |
-| `SIWQ_SESSION_TTL_SECS` | `86400` | Session validity |
 | `SIWQ_WEB_ORIGIN` | `http://localhost:5173` | CORS origin for `@siwq/web` |
 | `SIWQ_OIDC_ISSUER` | `http://localhost:8787` | OIDC issuer URL — `iss` claim / discovery base |
-| `SIWQ_OIDC_PEPPER` | — | base64 of the 32-byte HMAC pepper for `account_key` derivation (required for OIDC) |
-| `SIWQ_OIDC_SIGNING_KEY` | — | filesystem path to the PEM EC P-256 key that signs ES256 ID tokens (required for OIDC) |
+| `SIWQ_OIDC_PEPPER` | — | **Required.** base64 of the 32-byte HMAC pepper for `account_key` derivation. Startup fails if unset. |
+| `SIWQ_OIDC_SIGNING_KEY` | — | **Required.** Filesystem path to a PKCS#8 PEM EC P-256 private key that signs ES256 ID tokens. Startup fails if unset or unreadable. |
+
+Both OIDC variables are mandatory — the server is an OIDC provider on
+every route and refuses to start without them. Generate the signing key
+and pepper:
+
+```sh
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 > oidc-signing-key.pem
+openssl rand -base64 32                                         # → SIWQ_OIDC_PEPPER
+```
 
 ### Dev mode (integration testing only)
 
@@ -130,7 +157,7 @@ challenges and the fixture can never verify.
 
 The values are *not* free: they must match the committed fixture. The
 server inserts the challenge with `context_hash = SHA-256(SIWQ_DEV_CONTEXT)`
-and `/auth/verify` requires both the nonce and that hash to equal the
+and `/authorize/verify` requires both the nonce and that hash to equal the
 proof's public-blob fields. For the committed **TestAnchorA** fixture:
 
 ```sh
