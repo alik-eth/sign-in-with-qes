@@ -155,6 +155,13 @@ async fn body_string(resp: Response) -> String {
     String::from_utf8(bytes.to_vec()).expect("body is utf-8")
 }
 
+async fn json_body(resp: Response) -> serde_json::Value {
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .expect("read body");
+    serde_json::from_slice(&bytes).expect("parse json")
+}
+
 /// Read a single query parameter out of a URL.
 fn query_param(url: &str, key: &str) -> Option<String> {
     let query = url.split_once('?')?.1;
@@ -275,8 +282,8 @@ async fn a_valid_request_serves_the_login_ui_with_the_client_name() {
     );
 }
 
-/// Submitting a verified v16 proof for a valid `/authorize` session redirects
-/// (`302`) to the relying party with a fresh `code` and the echoed `state`;
+/// Submitting a verified v16 proof for a valid `/authorize` session yields a
+/// `200` whose `redirect_to` carries a fresh `code` and the echoed `state`;
 /// the code resolves via `consume_code` and carries the OIDC `nonce`.
 #[tokio::test]
 async fn submitting_a_verified_proof_redirects_with_an_authorization_code() {
@@ -300,17 +307,20 @@ async fn submitting_a_verified_proof_redirects_with_an_authorization_code() {
 
     assert_eq!(
         resp.status(),
-        StatusCode::FOUND,
-        "a verified proof must 302 back to the relying party"
+        StatusCode::OK,
+        "a verified proof yields a 200 with the relying-party redirect target"
     );
-    let loc = location(&resp).expect("a redirect Location header");
+    let to = json_body(resp).await["redirect_to"]
+        .as_str()
+        .expect("a redirect_to field")
+        .to_string();
     assert!(
-        loc.starts_with("https://rp.test/cb?"),
-        "the redirect must target the registered URI: {loc}"
+        to.starts_with("https://rp.test/cb?"),
+        "redirect_to must target the registered URI: {to}"
     );
-    assert_eq!(query_param(&loc, "state").as_deref(), Some("the-rp-state"));
+    assert_eq!(query_param(&to, "state").as_deref(), Some("the-rp-state"));
 
-    let code = query_param(&loc, "code").expect("an authorization code in the redirect");
+    let code = query_param(&to, "code").expect("an authorization code in redirect_to");
     let consumed = codes::consume_code(&state.app.db, &code, "rp-1", PKCE_VERIFIER)
         .await
         .expect("the minted code must resolve via consume_code");
@@ -351,26 +361,30 @@ async fn submit_proof(app: Router, challenge_id: &str) -> Response {
     .unwrap()
 }
 
-/// Assert a response is a `302` back to the test RP with `error=access_denied`
-/// — the denial verdict for any post-validation authentication failure.
-fn assert_access_denied_redirect(resp: &Response) {
+/// Assert a denied proof submission: `200` whose `redirect_to` carries
+/// `error=access_denied` and no `code` — the verdict for any
+/// post-validation authentication failure.
+async fn assert_access_denied_redirect(resp: Response) {
     assert_eq!(
         resp.status(),
-        StatusCode::FOUND,
-        "a denied submission must still 302 back to the relying party"
+        StatusCode::OK,
+        "a denied submission responds 200 with a redirect target"
     );
-    let loc = location(resp).expect("a redirect Location header");
+    let to = json_body(resp).await["redirect_to"]
+        .as_str()
+        .expect("a redirect_to field")
+        .to_string();
     assert!(
-        loc.starts_with("https://rp.test/cb?"),
-        "the redirect must target the registered URI: {loc}"
+        to.starts_with("https://rp.test/cb?"),
+        "redirect_to must target the registered URI: {to}"
     );
     assert_eq!(
-        query_param(&loc, "error").as_deref(),
+        query_param(&to, "error").as_deref(),
         Some("access_denied"),
         "a denied submission carries error=access_denied"
     );
     assert!(
-        query_param(&loc, "code").is_none(),
+        query_param(&to, "code").is_none(),
         "a denied submission must never mint an authorization code"
     );
 }
@@ -401,7 +415,7 @@ async fn an_untrusted_issuer_is_denied() {
     .expect("seed the QES challenge");
 
     let resp = submit_proof(oidc::router(state), "chal-untrusted").await;
-    assert_access_denied_redirect(&resp);
+    assert_access_denied_redirect(resp).await;
 }
 
 /// A proof whose nonce does not match the bound QES challenge is denied — the
@@ -431,7 +445,7 @@ async fn a_mismatched_nonce_is_denied() {
     .expect("seed the QES challenge");
 
     let resp = submit_proof(oidc::router(state), "chal-bad-nonce").await;
-    assert_access_denied_redirect(&resp);
+    assert_access_denied_redirect(resp).await;
 }
 
 /// A QES challenge is single-use: a second submission against an
@@ -457,14 +471,17 @@ async fn a_replayed_challenge_is_denied() {
 
     // The first submission consumes the challenge and succeeds.
     let first = submit_proof(app.clone(), "chal-replay").await;
-    assert_eq!(first.status(), StatusCode::FOUND);
-    let first_loc = location(&first).expect("a redirect Location header");
+    assert_eq!(first.status(), StatusCode::OK);
+    let first_to = json_body(first).await["redirect_to"]
+        .as_str()
+        .expect("a redirect_to field")
+        .to_string();
     assert!(
-        query_param(&first_loc, "code").is_some(),
-        "the first submission must mint a code: {first_loc}"
+        query_param(&first_to, "code").is_some(),
+        "the first submission must mint a code: {first_to}"
     );
 
     // The second submission reuses the now-consumed challenge — denied.
     let second = submit_proof(app, "chal-replay").await;
-    assert_access_denied_redirect(&second);
+    assert_access_denied_redirect(second).await;
 }

@@ -15,8 +15,11 @@ pub mod token;
 use std::sync::Arc;
 
 use axum::extract::DefaultBodyLimit;
+use axum::http::HeaderValue;
+use axum::response::Response;
 use axum::routing::{get, post};
 use axum::Router;
+use tower_http::services::ServeDir;
 
 use crate::state::AppState;
 
@@ -39,6 +42,8 @@ pub struct OidcState {
 /// Kept standalone for now; the application router mounts it in Task 9
 /// alongside `/token` and `/userinfo`.
 pub fn router(state: OidcState) -> Router {
+    // The built apps/web bundle's static assets (`<web_dist>/assets`).
+    let assets = ServeDir::new(format!("{}/assets", state.app.config.web_dist));
     Router::new()
         .route(
             "/.well-known/openid-configuration",
@@ -52,5 +57,29 @@ pub fn router(state: OidcState) -> Router {
         )
         .route("/token", post(token::token))
         .route("/userinfo", get(token::userinfo))
+        .nest_service("/assets", assets)
         .with_state(state)
+        .layer(axum::middleware::map_response(cross_origin_isolation))
+}
+
+/// Stamp the cross-origin-isolation headers onto every OIDC response.
+///
+/// `COOP` + `COEP` cross-origin-isolate the `/authorize` document — the
+/// WASM prover needs `SharedArrayBuffer`; `CORP` lets the same-origin
+/// `/assets` subresources satisfy that document's `COEP`.
+async fn cross_origin_isolation(mut response: Response) -> Response {
+    let h = response.headers_mut();
+    h.insert(
+        "cross-origin-opener-policy",
+        HeaderValue::from_static("same-origin"),
+    );
+    h.insert(
+        "cross-origin-embedder-policy",
+        HeaderValue::from_static("require-corp"),
+    );
+    h.insert(
+        "cross-origin-resource-policy",
+        HeaderValue::from_static("same-origin"),
+    );
+    response
 }

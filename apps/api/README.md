@@ -30,7 +30,7 @@ strings** in JSON; error responses are JSON `{ "error": "<message>" }`.
 | `GET /.well-known/openid-configuration` | — | OIDC discovery document |
 | `GET /.well-known/jwks.json` | — | JWK Set — the ES256 ID-token signing key |
 | `GET /authorize` | query: `client_id`, `redirect_uri`, `response_type=code`, `scope=openid`, `state`, `nonce`, `code_challenge`, `code_challenge_method=S256` | `200` — the QES login UI |
-| `POST /authorize/verify` | `{ client_id, redirect_uri, state, nonce, code_challenge, challenge_id, proof, public_blob }` | `302` → `redirect_uri?code&state` |
+| `POST /authorize/verify` | `{ client_id, redirect_uri, state, nonce, code_challenge, challenge_id, proof, public_blob }` | `200 { redirect_to }` — the relying-party navigation target |
 | `POST /token` | form: `grant_type=authorization_code`, `code`, `client_id`, `code_verifier` | `{ access_token, token_type, expires_in, id_token }` |
 | `GET /userinfo` | — (Bearer access token) | `{ sub }` |
 | `POST /auth/challenge` | — | `{ challenge_id, nonce, context, expires_at }` |
@@ -41,6 +41,19 @@ strings** in JSON; error responses are JSON `{ "error": "<message>" }`.
 open-redirect guard); any other invalid parameter redirects to
 `redirect_uri` with an OAuth `error`. `POST /token` errors are RFC 6749
 JSON (`invalid_grant`, `unsupported_grant_type`).
+
+`POST /authorize/verify` returns the relying-party navigation target as
+`200 { "redirect_to": "<url>" }` — for both the success `code` and an
+`access_denied` outcome — rather than a `302`: the `@siwq/web` app submits
+the proof with `fetch`, which cannot act on a redirect, so it reads
+`redirect_to` and navigates. An unknown `client_id` / unregistered
+`redirect_uri` is still a hard JSON `400`.
+
+`GET /authorize` serves the built `@siwq/web` bundle (`SIWQ_WEB_DIST`) with
+the authorization context injected as a `#siwq-oidc-context` JSON island;
+the bundle's static assets are served at `/assets/`. The `/authorize`
+document and its assets carry the cross-origin-isolation headers
+(`COOP` / `COEP` / `CORP`) the WASM prover needs.
 
 > The pre-2a `POST /auth/verify`, `GET /session`, and `POST /auth/logout`
 > routes are **retired** — the standalone-session model is replaced by the
@@ -62,8 +75,9 @@ JSON (`invalid_grant`, `unsupported_grant_type`).
 6. **Validate `issuer_pk` against the EU QTSP trusted list** (see below).
 7. Resolve `enroll_nullifier` → `account_key`; mint the per-relying-party
    pairwise `sub`.
-8. Mint a single-use authorization `code` and `302`-redirect to the
-   relying party. Any failure after step 1 redirects instead with
+8. Mint a single-use authorization `code` and return
+   `200 { redirect_to }` pointing at `redirect_uri?code&state`. Any
+   failure after step 1 instead returns a `redirect_to` carrying
    `error=access_denied`.
 
 ## Trusted list + X.509 path validation
@@ -128,6 +142,7 @@ cargo test -p siwq-api         # unit + integration tests (real verifier + fixtu
 | `SIWQ_DATABASE_URL` | `sqlite://siwq.db` | SQLx SQLite URL |
 | `SIWQ_CHALLENGE_TTL_SECS` | `300` | Challenge validity |
 | `SIWQ_WEB_ORIGIN` | `http://localhost:5173` | CORS origin for `@siwq/web` |
+| `SIWQ_WEB_DIST` | `apps/web/dist` | Filesystem path to the built `@siwq/web` bundle — served at `/authorize` (`index.html`) and `/assets/`. A missing bundle falls back to a minimal built-in login page. |
 | `SIWQ_OIDC_ISSUER` | `http://localhost:8787` | OIDC issuer URL — `iss` claim / discovery base |
 | `SIWQ_OIDC_PEPPER` | — | **Required.** base64 of the 32-byte HMAC pepper for `account_key` derivation. Startup fails if unset. |
 | `SIWQ_OIDC_SIGNING_KEY` | — | **Required.** Filesystem path to a PKCS#8 PEM EC P-256 private key that signs ES256 ID tokens. Startup fails if unset or unreadable. |

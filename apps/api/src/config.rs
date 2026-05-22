@@ -15,6 +15,10 @@ pub struct Config {
     pub session_ttl_secs: i64,
     /// Origin of the `@siwq/web` frontend, allowed by CORS.
     pub web_origin: String,
+    /// Filesystem path to the built `@siwq/web` bundle (`SIWQ_WEB_DIST`).
+    /// `GET /authorize` serves `<web_dist>/index.html` and `/assets/*` is
+    /// served from `<web_dist>/assets`. Default `apps/web/dist`.
+    pub web_dist: String,
     /// Dev mode — `/auth/challenge` issues a fixed, fixture-bound challenge
     /// so a pre-signed test `.p7s` passes the freshness check. NEVER enable
     /// in production: anti-replay freshness is effectively disabled, and the
@@ -77,6 +81,7 @@ impl Config {
             challenge_ttl_secs: env_parse("SIWQ_CHALLENGE_TTL_SECS", 300),
             session_ttl_secs: env_parse("SIWQ_SESSION_TTL_SECS", 86_400),
             web_origin: env_or("SIWQ_WEB_ORIGIN", "http://localhost:5173"),
+            web_dist: env_or("SIWQ_WEB_DIST", "apps/web/dist"),
             dev_mode,
             dev_nonce,
             dev_context,
@@ -94,6 +99,7 @@ impl Config {
             challenge_ttl_secs: 300,
             session_ttl_secs: 86_400,
             web_origin: "http://localhost:5173".into(),
+            web_dist: "apps/web/dist".into(),
             dev_mode: false,
             dev_nonce: None,
             dev_context: None,

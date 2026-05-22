@@ -1,17 +1,20 @@
 //! The OIDC `/authorize` endpoint and its proof-submission handler.
 //!
-//! `GET /authorize` is the authorization-code flow's front door: it validates
-//! the relying party's request and serves the QES login UI. The browser
-//! proves a QES in a worker and `POST`s the proof to `/authorize/verify`,
-//! which runs the same verifier + trusted-list checks as the legacy flow,
-//! resolves the human to a pairwise pseudonym, mints a single-use
-//! authorization code, and `302`-redirects back to the relying party.
+//! `GET /authorize` is the authorization-code flow's front door: it
+//! validates the relying party's request and serves the QES login UI (the
+//! built `apps/web` bundle). The browser proves a QES in a worker and
+//! `fetch`-`POST`s the proof to `/authorize/verify`, which runs the verifier
+//! + trusted-list checks, resolves the human to a pairwise pseudonym, and
+//! mints a single-use authorization code.
 //!
 //! Error handling splits two ways. Until `client_id` **and** `redirect_uri`
-//! are validated, a failure is a **hard error page** — redirecting to an
-//! unverified URI would be an open redirect. Once both are validated, every
-//! later failure is a `302` back to the (now trusted) `redirect_uri` with an
-//! OAuth `error` parameter.
+//! are validated, a failure is a **hard error** — redirecting to an
+//! unverified URI would be an open redirect (`GET` serves an error page;
+//! the proof `POST` returns JSON). Once both are validated, the outcome is
+//! a relying-party redirect target carrying a `code` or
+//! `error=access_denied`: `GET /authorize` issues it as a `302`, while
+//! `/authorize/verify` returns it as `200 { redirect_to }` — a
+//! `fetch`-submitted proof cannot act on a `302`.
 
 use std::collections::HashMap;
 
@@ -24,6 +27,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::OidcState;
+use crate::error::ApiError;
 use crate::oidc::codes;
 use crate::{accounts, challenges, clients, pairwise, public_blob, util};
 
@@ -81,6 +85,7 @@ pub async fn authorize(
     // Valid request — serve the QES login UI, carrying the request context.
     let nonce = params.get("nonce").map(String::as_str);
     Html(login_page(
+        &state.app.config.web_dist,
         &client,
         redirect_uri,
         state_param,
@@ -118,28 +123,36 @@ pub struct VerifyRequest {
     public_blob: String,
 }
 
-/// `POST /authorize/verify` — verify a submitted QES proof and, on success,
-/// redirect to the relying party with a fresh authorization code.
+/// `POST /authorize/verify` — verify a submitted QES proof and return the
+/// relying-party redirect target for the browser to navigate to: a fresh
+/// authorization `code` on success, `error=access_denied` on failure.
+///
+/// The target is returned as `200 { "redirect_to": <url> }`, not a `302` —
+/// the apps/web app submits the proof with `fetch`, which cannot act on a
+/// redirect, so it reads `redirect_to` and does `window.location.assign`.
 pub async fn verify(State(state): State<OidcState>, Json(req): Json<VerifyRequest>) -> Response {
     let db = &state.app.db;
 
     // Re-validate the client + redirect_uri — the POST body is untrusted.
+    // These are hard errors (JSON, not a redirect): an unverified
+    // redirect_uri must never become a navigation target.
     let client = match clients::get_client(db, &req.client_id).await {
         Ok(Some(c)) => c,
-        Ok(None) => return hard_error("unknown client_id"),
+        Ok(None) => return ApiError::BadRequest("unknown client_id".into()).into_response(),
         Err(e) => return e.into_response(),
     };
     if !client.allows_redirect(&req.redirect_uri) {
-        return hard_error("redirect_uri is not registered for this client");
+        return ApiError::BadRequest("redirect_uri is not registered for this client".into())
+            .into_response();
     }
     let redirect_uri = req.redirect_uri.as_str();
     let state_param = req.state.as_deref();
 
     match run_authentication(&state, &req, &client).await {
-        Ok(code) => code_redirect(redirect_uri, &code, state_param),
+        Ok(code) => redirect_json(redirect_uri, "code", &code, state_param),
         Err(reason) => {
             tracing::info!("/authorize proof submission denied: {reason}");
-            error_redirect(redirect_uri, "access_denied", state_param)
+            redirect_json(redirect_uri, "error", "access_denied", state_param)
         }
     }
 }
@@ -245,10 +258,13 @@ fn error_redirect(redirect_uri: &str, error: &str, state: Option<&str>) -> Respo
     redirect(&append_query(redirect_uri, "error", error, state))
 }
 
-/// A `302` redirect carrying the authorization `code` (and `state`, if
-/// present).
-fn code_redirect(redirect_uri: &str, code: &str, state: Option<&str>) -> Response {
-    redirect(&append_query(redirect_uri, "code", code, state))
+/// A `200 { "redirect_to": <url> }` response — the navigation target the
+/// apps/web app passes to `window.location.assign`. A `fetch`-POSTed proof
+/// cannot act on a `302`, so the target travels in the body instead. Used
+/// for both the success `code` and the `access_denied` outcome.
+fn redirect_json(redirect_uri: &str, key: &str, value: &str, state: Option<&str>) -> Response {
+    let url = append_query(redirect_uri, key, value, state);
+    Json(json!({ "redirect_to": url })).into_response()
 }
 
 /// Append `key=value` (and an optional `state`) to `uri`, percent-encoding
@@ -291,10 +307,13 @@ fn html_escape(s: &str) -> String {
 
 /// Render the QES login page for a validated `/authorize` request.
 ///
-/// `apps/web` (2a Task 8) is the production UI; this page carries the
-/// resolved client name and the authorization context as a JSON island
-/// (`#siwq-oidc-context`) the page script reads to drive prove → submit.
+/// Serves the built `apps/web` bundle (`<web_dist>/index.html`) with the
+/// authorization context injected as a JSON island (`#siwq-oidc-context`)
+/// the app reads to drive prove → submit. When the bundle is absent (web
+/// not built), a minimal built-in fallback page carries the same island so
+/// the flow stays exercisable.
 fn login_page(
+    web_dist: &str,
     client: &clients::RelyingParty,
     redirect_uri: &str,
     state: Option<&str>,
@@ -314,14 +333,55 @@ fn login_page(
     });
     // Neutralize `</script>` breakout: `<` becomes the JSON escape `<`.
     let context_json = context.to_string().replace('<', "\\u003c");
-    let name = html_escape(&client.client_name);
+    let island = format!(
+        "<script id=\"siwq-oidc-context\" type=\"application/json\">{context_json}</script>"
+    );
+
+    match std::fs::read_to_string(format!("{web_dist}/index.html")) {
+        Ok(html) => inject_island(&html, &island),
+        Err(_) => fallback_page(&html_escape(&client.client_name), &island),
+    }
+}
+
+/// Inject `island` immediately before the last `</body>` of `html`, or
+/// append it if there is no `</body>` tag.
+fn inject_island(html: &str, island: &str) -> String {
+    match html.rfind("</body>") {
+        Some(idx) => format!("{}{island}\n{}", &html[..idx], &html[idx..]),
+        None => format!("{html}\n{island}\n"),
+    }
+}
+
+/// A minimal built-in login page, used when the `apps/web` bundle is not
+/// present. Carries the same `#siwq-oidc-context` island as the real UI.
+fn fallback_page(client_name: &str, island: &str) -> String {
     format!(
         "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
          <title>Sign in with QES</title>\n</head>\n<body>\n<main>\n\
-         <h1>Sign in to {name} with QES</h1>\n\
+         <h1>Sign in to {client_name} with QES</h1>\n\
          <p>Authenticate with your Qualified Electronic Signature. No identity \
-         is shared with {name} — only a zero-knowledge proof.</p>\n</main>\n\
-         <script id=\"siwq-oidc-context\" type=\"application/json\">{context_json}</script>\n\
-         </body>\n</html>\n"
+         is shared with {client_name} — only a zero-knowledge proof.</p>\n\
+         </main>\n{island}\n</body>\n</html>\n"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::inject_island;
+
+    /// The island lands immediately before the closing `</body>`.
+    #[test]
+    fn inject_island_places_the_island_before_the_closing_body() {
+        let html = "<html><body><div id=\"root\"></div></body></html>";
+        let out = inject_island(html, "<script>ISLAND</script>");
+        assert!(out.contains("<div id=\"root\"></div><script>ISLAND</script>\n</body>"));
+    }
+
+    /// With no `</body>` tag, the island is appended.
+    #[test]
+    fn inject_island_appends_when_there_is_no_body_tag() {
+        let out = inject_island("<p>fragment</p>", "<script>ISLAND</script>");
+        assert!(out.contains("<p>fragment</p>"));
+        assert!(out.contains("<script>ISLAND</script>"));
+    }
 }

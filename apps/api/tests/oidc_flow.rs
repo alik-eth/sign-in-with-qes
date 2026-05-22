@@ -151,13 +151,6 @@ async fn json_body(resp: Response) -> Value {
     serde_json::from_slice(&bytes).expect("parse json")
 }
 
-fn location(resp: &Response) -> Option<String> {
-    resp.headers()
-        .get("location")
-        .and_then(|v| v.to_str().ok())
-        .map(String::from)
-}
-
 fn query_param(url: &str, key: &str) -> Option<String> {
     let query = url.split_once('?')?.1;
     for pair in query.split('&') {
@@ -226,13 +219,19 @@ async fn run_login(app: &Router, state: &OidcState, client_id: &str, redirect_ur
     .await;
     assert_eq!(
         submit.status(),
-        StatusCode::FOUND,
-        "a verified proof redirects"
+        StatusCode::OK,
+        "a verified proof yields a 200 with the relying-party redirect target"
     );
-    let loc = location(&submit).expect("a redirect Location header");
-    assert!(loc.starts_with(&format!("{redirect_uri}?")));
-    assert_eq!(query_param(&loc, "state").as_deref(), Some("rp-state"));
-    let code = query_param(&loc, "code").expect("an authorization code");
+    let redirect_to = json_body(submit).await["redirect_to"]
+        .as_str()
+        .expect("a redirect_to field")
+        .to_string();
+    assert!(redirect_to.starts_with(&format!("{redirect_uri}?")));
+    assert_eq!(
+        query_param(&redirect_to, "state").as_deref(),
+        Some("rp-state")
+    );
+    let code = query_param(&redirect_to, "code").expect("an authorization code");
 
     // 4. POST /token — exchange the code for tokens.
     let token_resp = post_form(
