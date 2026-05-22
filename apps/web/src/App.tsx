@@ -39,6 +39,7 @@ function stepIndex(status: FlowStatus): number {
     case 'proving':
       return 1;
     case 'submitting':
+    case 'consent':
     case 'redirecting':
       return 2;
     case 'error':
@@ -223,6 +224,68 @@ function RedirectingPanel({ clientName }: { clientName: string }) {
   );
 }
 
+/**
+ * First-login consent screen. Shown when `/authorize/verify` answers
+ * `consent_required`; the decision is redeemed against the consent ticket.
+ */
+function ConsentPanel({
+  clientName,
+  logoUri,
+  onDecide,
+}: {
+  clientName: string;
+  logoUri: string | null;
+  onDecide: (decision: 'allow' | 'deny') => void;
+}) {
+  const [busy, setBusy] = useState(false);
+
+  const decide = (decision: 'allow' | 'deny') => {
+    setBusy(true);
+    onDecide(decision);
+  };
+
+  return (
+    <div className="consent">
+      {logoUri && (
+        <img
+          className="consent-logo"
+          src={logoUri}
+          alt=""
+          // A broken logo URI must not break the consent screen.
+          onError={(e) => {
+            e.currentTarget.style.display = 'none';
+          }}
+        />
+      )}
+      <h2 className="consent-title">
+        Allow <strong>{clientName}</strong> to sign you in?
+      </h2>
+      <p className="consent-note">
+        {clientName} will receive an <strong>unlinkable pseudonym</strong> and
+        confirmation that you hold a valid Qualified Electronic Signature — and
+        nothing else. Your name, your identity, and any personal data stay with
+        you.
+      </p>
+      <div className="consent-actions">
+        <button
+          className="btn"
+          onClick={() => decide('allow')}
+          disabled={busy}
+        >
+          {busy ? 'Working…' : 'Allow'}
+        </button>
+        <button
+          className="btn btn--ghost"
+          onClick={() => decide('deny')}
+          disabled={busy}
+        >
+          Deny
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function ErrorPanel({
   error,
   onReset,
@@ -284,6 +347,13 @@ function SignInApp({ ctx }: { ctx: OidcContext }) {
       )}
       {prover.busy && (
         <ProgressPanel status={prover.status} elapsedMs={prover.elapsedMs} />
+      )}
+      {prover.status === 'consent' && prover.consent && (
+        <ConsentPanel
+          clientName={prover.consent.clientName}
+          logoUri={prover.consent.logoUri}
+          onDecide={(decision) => void prover.decideConsent(decision)}
+        />
       )}
       {prover.status === 'redirecting' && (
         <RedirectingPanel clientName={ctx.client_name} />

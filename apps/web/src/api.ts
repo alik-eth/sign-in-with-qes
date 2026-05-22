@@ -7,9 +7,12 @@
  * island (`oidcContext.ts`), not a configured base URL.
  *
  * Flow: `POST {challenge_url}` for a QES freshness challenge → prove →
- * `POST {submit_url}` the proof. On success the IdP answers
- * `200 { redirect_to }`; the caller navigates the browser there — the RP's
- * `redirect_uri` carrying the authorization `code` (or `error`).
+ * `POST {submit_url}` the proof. The IdP answers `200` with one of:
+ *   - `{ redirect_to }` — proceed; the browser navigates to the relying party
+ *     (a `code` on success, `error=access_denied` on a rejected proof).
+ *   - `{ consent_required, client_name, logo_uri, ticket }` — the user's first
+ *     login to this RP; the app shows the consent screen, then the decision
+ *     goes to `POST /authorize/consent`.
  */
 import type { Challenge, ProveResult } from './types';
 import type { OidcContext } from './oidcContext';
@@ -21,6 +24,12 @@ function toBase64(bytes: Uint8Array): string {
     binary += String.fromCharCode(bytes[i]);
   }
   return btoa(binary);
+}
+
+/** Pull the `{ error }` message out of a failed `ApiError` JSON response. */
+async function readApiError(res: Response): Promise<string> {
+  const body = (await res.json().catch(() => null)) as { error?: string } | null;
+  return body?.error || `request rejected (HTTP ${res.status})`;
 }
 
 /**
@@ -36,18 +45,34 @@ export async function requestChallenge(
 }
 
 /**
- * Outcome of submitting the proof to `/authorize/verify`.
+ * A relying-party navigation target, or an unredirectable IdP error.
  *
- * - `ok: true` — the IdP resolved a redirect back to the relying party.
- *   `redirectTo` carries either the authorization `code` (proof accepted) or
- *   `error=access_denied` (proof rejected / issuer untrusted); either way the
- *   browser navigates there and the RP takes over.
- * - `ok: false` — an unredirectable IdP-side error (unknown client, bad
- *   `redirect_uri`); rendered inline, never sent onward.
+ * - `redirect` — the IdP resolved an RP URL to navigate to: the authorization
+ *   `code` on success, `error=access_denied` on a rejected proof or a denied
+ *   consent. Either way the browser navigates there and the RP takes over.
+ * - `error` — an IdP-side hard failure (unknown client, bad `redirect_uri`,
+ *   invalid/expired ticket); rendered inline, never sent onward.
+ */
+export type RedirectOrError =
+  | { kind: 'redirect'; redirectTo: string }
+  | { kind: 'error'; error: string };
+
+/**
+ * Outcome of `POST /authorize/verify`. Beyond {@link RedirectOrError}, a
+ * first-time login to a relying party yields `consent` — the app must show the
+ * consent screen and submit the decision to `/authorize/consent`.
  */
 export type SubmitResult =
-  | { ok: true; redirectTo: string }
-  | { ok: false; error: string };
+  | RedirectOrError
+  | {
+      kind: 'consent';
+      /** The relying party's display name, for the consent prompt. */
+      clientName: string;
+      /** The relying party's logo URI, if it registered one. */
+      logoUri: string | null;
+      /** Single-use consent ticket to redeem at `/authorize/consent`. */
+      ticket: string;
+    };
 
 /**
  * Submit the QES proof to the IdP's `/authorize/verify` (`submit_url` from the
@@ -76,21 +101,73 @@ export async function submitProof(
   });
 
   if (res.ok) {
-    const d = (await res.json()) as { redirect_to?: string };
+    const d = (await res.json()) as {
+      redirect_to?: string;
+      consent_required?: boolean;
+      client_name?: string;
+      logo_uri?: string | null;
+      ticket?: string;
+    };
+    if (d.consent_required) {
+      if (!d.ticket || !d.client_name) {
+        throw new Error('authorize: malformed consent response');
+      }
+      return {
+        kind: 'consent',
+        clientName: d.client_name,
+        logoUri: d.logo_uri ?? null,
+        ticket: d.ticket,
+      };
+    }
     if (!d.redirect_to) {
       throw new Error('authorize: malformed response — missing redirect_to');
     }
-    return { ok: true, redirectTo: d.redirect_to };
+    return { kind: 'redirect', redirectTo: d.redirect_to };
   }
   if (res.status >= 400 && res.status < 500) {
     // An unredirectable IdP error — body is JSON `{ error }`.
-    const errBody = (await res.json().catch(() => null)) as {
-      error?: string;
-    } | null;
-    return {
-      ok: false,
-      error: errBody?.error || `request rejected (HTTP ${res.status})`,
-    };
+    return { kind: 'error', error: await readApiError(res) };
   }
   throw new Error(`authorize: IdP error (HTTP ${res.status})`);
+}
+
+/** Derive the `/authorize/consent` URL — the sibling of the verify endpoint. */
+function consentUrl(submitUrl: string): string {
+  const suffix = '/verify';
+  return submitUrl.endsWith(suffix)
+    ? `${submitUrl.slice(0, -suffix.length)}/consent`
+    : '/authorize/consent';
+}
+
+/** A first-login consent decision. */
+export type ConsentDecision = 'allow' | 'deny';
+
+/**
+ * Submit a first-login consent decision to `/authorize/consent`. Both `allow`
+ * and `deny` resolve to a `redirect` — the RP URL carrying a `code` or
+ * `error=access_denied`; an invalid or expired ticket resolves to an `error`.
+ * Throws on a transport failure or a 5xx.
+ */
+export async function submitConsent(
+  ctx: OidcContext,
+  ticket: string,
+  decision: ConsentDecision,
+): Promise<RedirectOrError> {
+  const res = await fetch(consentUrl(ctx.submit_url), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ ticket, decision }),
+  });
+
+  if (res.ok) {
+    const d = (await res.json()) as { redirect_to?: string };
+    if (!d.redirect_to) {
+      throw new Error('consent: malformed response — missing redirect_to');
+    }
+    return { kind: 'redirect', redirectTo: d.redirect_to };
+  }
+  if (res.status >= 400 && res.status < 500) {
+    return { kind: 'error', error: await readApiError(res) };
+  }
+  throw new Error(`consent: IdP error (HTTP ${res.status})`);
 }

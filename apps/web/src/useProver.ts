@@ -3,13 +3,14 @@
  *
  *   request challenge → assemble the 4-field binding JSON → QES-sign it
  *   (out-of-band) → prove the signed `.p7s` (Web Worker) → submit the proof
- *   to the IdP → navigate to the relying party.
+ *   to the IdP → [first login: consent screen] → navigate to the relying party.
  *
  * `apps/web` is the hosted login UI of the `@siwq/api` OIDC provider. The
  * authorization context (the requesting RP, the endpoint URLs) comes from the
  * `#siwq-oidc-context` island and is passed in as `ctx`. On a successful proof
- * submission the IdP returns a redirect back to the RP and the browser
- * navigates there — there is no standalone session.
+ * submission the IdP either returns a redirect back to the RP, or — on the
+ * user's first login to that RP — asks for explicit consent first; the browser
+ * navigates to the RP once the flow resolves. There is no standalone session.
  *
  * A fresh worker is spawned per prove and terminated as soon as it returns,
  * freeing the wasm linear memory between attempts. The worker is created
@@ -23,7 +24,12 @@ import type {
   ProverRequest,
   ProverResponse,
 } from './types';
-import { requestChallenge, submitProof } from './api';
+import {
+  requestChallenge,
+  submitConsent,
+  submitProof,
+  type ConsentDecision,
+} from './api';
 import type { OidcContext } from './oidcContext';
 import { buildBindingJson } from './bindingJson';
 import { qesSigningHandoff } from './qesHandoff';
@@ -36,8 +42,20 @@ export type FlowStatus =
   | 'loading-wasm'
   | 'proving'
   | 'submitting'
+  | 'consent'
   | 'redirecting'
   | 'error';
+
+/**
+ * The first-login consent prompt — shown when `/authorize/verify` answers
+ * `consent_required`. Carries what the consent screen renders plus the
+ * single-use ticket the decision is redeemed against.
+ */
+export interface ConsentPrompt {
+  clientName: string;
+  logoUri: string | null;
+  ticket: string;
+}
 
 interface ProverState {
   status: FlowStatus;
@@ -45,9 +63,16 @@ interface ProverState {
   elapsedMs: number;
   /** Set when the flow failed. */
   error: string | null;
+  /** Set when `status === 'consent'` — the consent screen's data. */
+  consent: ConsentPrompt | null;
 }
 
-const INITIAL: ProverState = { status: 'idle', elapsedMs: 0, error: null };
+const INITIAL: ProverState = {
+  status: 'idle',
+  elapsedMs: 0,
+  error: null,
+  consent: null,
+};
 
 /** Message the handoff rejects with when the user abandons the signature step. */
 const CANCEL_MESSAGE = 'QES signing handoff cancelled';
@@ -61,6 +86,8 @@ export interface UseProver extends ProverState {
   begin: () => Promise<void>;
   /** Supply the holder's QES-signed `.p7s`, resuming the flow into proving. */
   provideSignedFile: (file: File) => Promise<void>;
+  /** Apply the user's first-login consent decision (`allow` / `deny`). */
+  decideConsent: (decision: ConsentDecision) => Promise<void>;
   /** Return to the idle state, discarding any pending handoff. */
   reset: () => void;
 }
@@ -70,6 +97,9 @@ export function useProver(ctx: OidcContext): UseProver {
   const workerRef = useRef<Worker | null>(null);
   const timerRef = useRef<number | null>(null);
   const startRef = useRef<number>(0);
+  // The active consent prompt — mirrored in a ref so `decideConsent` reads the
+  // current ticket without being re-created on every state change.
+  const consentRef = useRef<ConsentPrompt | null>(null);
 
   const stopTimer = useCallback(() => {
     if (timerRef.current !== null) {
@@ -98,6 +128,7 @@ export function useProver(ctx: OidcContext): UseProver {
     stopTimer();
     killWorker();
     qesSigningHandoff.cancel();
+    consentRef.current = null;
     setState(INITIAL);
   }, [stopTimer, killWorker]);
 
@@ -143,6 +174,7 @@ export function useProver(ctx: OidcContext): UseProver {
     stopTimer();
     killWorker();
     qesSigningHandoff.cancel();
+    consentRef.current = null;
     startRef.current = 0;
     setState({ ...INITIAL, status: 'preparing' });
 
@@ -166,6 +198,7 @@ export function useProver(ctx: OidcContext): UseProver {
         setState((s) =>
           s.status === 'redirecting' ||
           s.status === 'error' ||
+          s.status === 'consent' ||
           s.status === 'idle'
             ? s
             : { ...s, elapsedMs: performance.now() - startRef.current },
@@ -176,19 +209,27 @@ export function useProver(ctx: OidcContext): UseProver {
       const prove = await proveInWorker(p7sBytes, challenge.context);
       killWorker();
 
-      // 5. Submit the proof to the IdP. On success it resolves a redirect back
-      //    to the relying party; navigate the browser there.
+      // 5. Submit the proof to the IdP. The IdP resolves a redirect back to
+      //    the relying party, or — on a first login — asks for consent first.
       setState((s) => ({ ...s, status: 'submitting' }));
       const result = await submitProof(ctx, challenge.challenge_id, prove);
       stopTimer();
+      const elapsedMs = performance.now() - startRef.current;
 
-      if (result.ok) {
-        setState((s) => ({
-          ...s,
-          status: 'redirecting',
-          elapsedMs: performance.now() - startRef.current,
-        }));
+      if (result.kind === 'redirect') {
+        setState((s) => ({ ...s, status: 'redirecting', elapsedMs }));
         window.location.assign(result.redirectTo);
+        return;
+      }
+      if (result.kind === 'consent') {
+        // First login to this RP — pause on the consent screen.
+        const prompt: ConsentPrompt = {
+          clientName: result.clientName,
+          logoUri: result.logoUri,
+          ticket: result.ticket,
+        };
+        consentRef.current = prompt;
+        setState((s) => ({ ...s, status: 'consent', consent: prompt, elapsedMs }));
         return;
       }
       // An unredirectable IdP error — render it; the flow cannot continue.
@@ -220,6 +261,32 @@ export function useProver(ctx: OidcContext): UseProver {
     qesSigningHandoff.provideSignedP7s(bytes);
   }, []);
 
+  const decideConsent = useCallback(
+    async (decision: ConsentDecision) => {
+      const prompt = consentRef.current;
+      if (!prompt) return;
+      try {
+        // The proof was already verified at `/authorize/verify`; this only
+        // redeems the single-use consent ticket.
+        const result = await submitConsent(ctx, prompt.ticket, decision);
+        if (result.kind === 'redirect') {
+          consentRef.current = null;
+          setState((s) => ({ ...s, status: 'redirecting' }));
+          window.location.assign(result.redirectTo);
+          return;
+        }
+        setState((s) => ({ ...s, status: 'error', error: result.error }));
+      } catch (e) {
+        setState((s) => ({
+          ...s,
+          status: 'error',
+          error: String((e as Error)?.message ?? e),
+        }));
+      }
+    },
+    [ctx],
+  );
+
   const busy =
     state.status === 'preparing' ||
     state.status === 'loading-wasm' ||
@@ -232,6 +299,7 @@ export function useProver(ctx: OidcContext): UseProver {
     awaitingSignature: state.status === 'awaiting-signature',
     begin,
     provideSignedFile,
+    decideConsent,
     reset,
   };
 }
