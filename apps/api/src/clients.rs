@@ -46,6 +46,38 @@ impl ClientStatus {
     }
 }
 
+/// Per-client verification mode (3a).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClientMode {
+    /// `enroll_nullifier` / uniqueness / a persistent account — the 2a/2b
+    /// behaviour.
+    Regular,
+    /// Personhood-only — no `enroll_nullifier`, no account, a per-login
+    /// random `sub`.
+    Privacy,
+}
+
+impl ClientMode {
+    /// The `relying_parties.mode` text representation.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ClientMode::Regular => "regular",
+            ClientMode::Privacy => "privacy",
+        }
+    }
+
+    /// Parse the `relying_parties.mode` column text.
+    pub fn parse(s: &str) -> Result<Self, ApiError> {
+        match s {
+            "regular" => Ok(ClientMode::Regular),
+            "privacy" => Ok(ClientMode::Privacy),
+            other => Err(ApiError::Internal(format!(
+                "relying party has an unknown mode '{other}'"
+            ))),
+        }
+    }
+}
+
 /// A registered OIDC relying party.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RelyingParty {
@@ -66,6 +98,9 @@ pub struct RelyingParty {
     pub logo_uri: Option<String>,
     /// Why the client was rejected, when `status` is `Rejected`.
     pub rejection_reason: Option<String>,
+    /// Verification mode — `Regular` or `Privacy`. Set at creation and
+    /// immutable thereafter.
+    pub mode: ClientMode,
 }
 
 impl RelyingParty {
@@ -81,6 +116,11 @@ impl RelyingParty {
     /// Whether this client is admin-approved and may run the OIDC flow.
     pub fn is_approved(&self) -> bool {
         self.status == ClientStatus::Approved
+    }
+
+    /// Whether this client uses privacy mode (personhood-only).
+    pub fn is_privacy(&self) -> bool {
+        self.mode == ClientMode::Privacy
     }
 }
 
@@ -98,9 +138,10 @@ pub async fn get_client(
         Option<String>,
         Option<String>,
         Option<String>,
+        String,
     )> = sqlx::query_as(
         "SELECT client_id, client_name, redirect_uris, client_secret,
-                status, operator_email, logo_uri, rejection_reason
+                status, operator_email, logo_uri, rejection_reason, mode
          FROM relying_parties WHERE client_id = ?",
     )
     .bind(client_id)
@@ -116,6 +157,7 @@ pub async fn get_client(
         operator_email,
         logo_uri,
         rejection_reason,
+        mode,
     )) = row
     else {
         return Ok(None);
@@ -134,6 +176,7 @@ pub async fn get_client(
         operator_email,
         logo_uri,
         rejection_reason,
+        mode: ClientMode::parse(&mode)?,
     }))
 }
 
@@ -246,6 +289,11 @@ mod tests {
             rp.status,
             ClientStatus::Approved,
             "register_client registers an approved (trusted, programmatic) client"
+        );
+        assert_eq!(
+            rp.mode,
+            ClientMode::Regular,
+            "register_client registers a regular-mode client by default"
         );
 
         assert!(rp.allows_redirect("https://rp.example/alt"));

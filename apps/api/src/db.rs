@@ -24,6 +24,9 @@ use sqlx::SqlitePool;
 /// columns. Because `CREATE TABLE IF NOT EXISTS` cannot add columns to an
 /// already-existing table, 2a→2b is likewise a hard fork: a stale 2a
 /// database file must be **deleted**, not migrated.
+///
+/// 3a adds the `relying_parties.mode` column — for the same reason, 2b→3a
+/// is a hard fork too: a stale 2b database file must be **deleted**.
 const MIGRATIONS: &[&str] = &[
     // Issued, single-use authentication challenges. The QES proof inside
     // the OIDC `/authorize` flow still binds a fresh nonce + context.
@@ -39,17 +42,20 @@ const MIGRATIONS: &[&str] = &[
     // Registered OIDC relying parties. `redirect_uris` is a JSON array of
     // exact-match URIs; `client_secret` NULL ⇒ a public (PKCE-only) client.
     // 2b: an RP is self-registered by an operator and starts `pending` —
-    // only an `approved` RP may run the `/authorize` flow.
+    // only an `approved` RP may run the `/authorize` flow. 3a: `mode`
+    // selects the verification mode — `regular` (enroll_nullifier /
+    // uniqueness / account) or `privacy` (personhood-only).
     "CREATE TABLE IF NOT EXISTS relying_parties (
         client_id        TEXT PRIMARY KEY,
         client_name      TEXT NOT NULL,
         redirect_uris    TEXT NOT NULL,
         client_secret    TEXT,
         created_at       TEXT NOT NULL,
-        status           TEXT NOT NULL DEFAULT 'pending',  -- pending | approved | rejected
+        status           TEXT NOT NULL DEFAULT 'pending',   -- pending | approved | rejected
         operator_email   TEXT,
         logo_uri         TEXT,
-        rejection_reason TEXT
+        rejection_reason TEXT,
+        mode             TEXT NOT NULL DEFAULT 'regular'    -- regular | privacy
     )",
     // One row per human. `account_key` = HMAC-SHA256(pepper, enroll_nullifier)
     // — the raw enroll_nullifier is never stored. The "1 human = 1 account"

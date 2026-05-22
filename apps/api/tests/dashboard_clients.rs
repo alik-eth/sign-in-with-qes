@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 use sqlx::SqlitePool;
 use tower::ServiceExt;
 
+use siwq_api::clients;
 use siwq_api::config::Config;
 use siwq_api::dashboard::{dashboard_router, DashboardState};
 use siwq_api::db;
@@ -58,6 +59,26 @@ async fn create_client(
         "redirect_uris": redirect_uris,
         "confidential": confidential,
     });
+    let resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/dashboard/api/clients")
+                .header("cookie", cookie)
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = resp.status();
+    (status, json_body(resp).await)
+}
+
+/// `POST /dashboard/api/clients` with an explicit JSON body — returns
+/// `(status, body)`.
+async fn create_client_raw(router: &Router, cookie: &str, body: Value) -> (StatusCode, Value) {
     let resp = router
         .clone()
         .oneshot(
@@ -407,4 +428,96 @@ async fn admin_reject_sets_status_and_records_the_reason() {
             .await
             .unwrap();
     assert_eq!(reason.as_deref(), Some("redirect_uris must be HTTPS"));
+}
+
+// ---------------------------------------------------------------------------
+// Verification mode — 3a Task 4.
+// ---------------------------------------------------------------------------
+
+/// Creating a client with `mode:"privacy"` records it, and `is_privacy()`
+/// reflects it.
+#[tokio::test]
+async fn create_client_with_privacy_mode_records_it() {
+    let (router, db) = harness().await;
+    let cookie = operator_cookie(&db, "op-a@idp.test").await;
+
+    let (status, body) = create_client_raw(
+        &router,
+        &cookie,
+        json!({
+            "client_name": "Privacy RP",
+            "redirect_uris": ["https://rp.test/cb"],
+            "confidential": false,
+            "mode": "privacy",
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let client_id = body["client_id"].as_str().expect("a client_id");
+
+    let mode: String = sqlx::query_scalar("SELECT mode FROM relying_parties WHERE client_id = ?")
+        .bind(client_id)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(mode, "privacy");
+
+    let rp = clients::get_client(&db, client_id)
+        .await
+        .unwrap()
+        .expect("the client exists");
+    assert!(rp.is_privacy(), "is_privacy() is true for a privacy client");
+}
+
+/// Omitting `mode` defaults the client to `regular`.
+#[tokio::test]
+async fn create_client_defaults_to_regular_mode() {
+    let (router, db) = harness().await;
+    let cookie = operator_cookie(&db, "op-a@idp.test").await;
+
+    let (status, body) = create_client_raw(
+        &router,
+        &cookie,
+        json!({
+            "client_name": "Default RP",
+            "redirect_uris": ["https://rp.test/cb"],
+            "confidential": false,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let client_id = body["client_id"].as_str().expect("a client_id");
+
+    let mode: String = sqlx::query_scalar("SELECT mode FROM relying_parties WHERE client_id = ?")
+        .bind(client_id)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(mode, "regular", "mode defaults to regular");
+
+    let rp = clients::get_client(&db, client_id)
+        .await
+        .unwrap()
+        .expect("the client exists");
+    assert!(!rp.is_privacy(), "is_privacy() is false for a regular client");
+}
+
+/// An unrecognized `mode` value is rejected with `400`.
+#[tokio::test]
+async fn create_client_rejects_an_invalid_mode() {
+    let (router, db) = harness().await;
+    let cookie = operator_cookie(&db, "op-a@idp.test").await;
+
+    let (status, _) = create_client_raw(
+        &router,
+        &cookie,
+        json!({
+            "client_name": "Bad RP",
+            "redirect_uris": ["https://rp.test/cb"],
+            "confidential": false,
+            "mode": "surveillance",
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }

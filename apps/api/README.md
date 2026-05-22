@@ -133,6 +133,10 @@ per-relying-party pseudonymous `sub`), `authorization_codes`,
 > `relying_parties` columns; `CREATE TABLE IF NOT EXISTS` cannot add
 > columns to an existing table, so a stale 2a database file must also be
 > **deleted**, not migrated.
+>
+> **2b → 3a is a hard fork too.** 3a adds the `relying_parties.mode`
+> column (`regular` / `privacy` verification mode) — for the same reason,
+> a stale 2b database file must be **deleted**.
 
 ## Run
 

@@ -51,27 +51,31 @@ pub async fn pending(
     State(state): State<DashboardState>,
     _admin: AdminOperator,
 ) -> Result<Json<Value>, ApiError> {
-    let rows: Vec<(String, String, String, Option<String>, Option<String>)> = sqlx::query_as(
-        "SELECT client_id, client_name, redirect_uris, logo_uri, operator_email
-         FROM relying_parties WHERE status = 'pending' ORDER BY created_at",
-    )
-    .fetch_all(&state.db)
-    .await?;
+    let rows: Vec<(String, String, String, Option<String>, Option<String>, String)> =
+        sqlx::query_as(
+            "SELECT client_id, client_name, redirect_uris, logo_uri, operator_email, mode
+             FROM relying_parties WHERE status = 'pending' ORDER BY created_at",
+        )
+        .fetch_all(&state.db)
+        .await?;
 
     let clients = rows
         .into_iter()
-        .map(|(client_id, client_name, redirect_uris_json, logo_uri, operator_email)| {
-            let redirect_uris: Vec<String> = serde_json::from_str(&redirect_uris_json)
-                .map_err(|e| ApiError::Internal(format!("malformed redirect_uris: {e}")))?;
-            Ok::<Value, ApiError>(json!({
-                "client_id": client_id,
-                "client_name": client_name,
-                "redirect_uris": redirect_uris,
-                "logo_uri": logo_uri,
-                "operator_email": operator_email,
-                "status": "pending",
-            }))
-        })
+        .map(
+            |(client_id, client_name, redirect_uris_json, logo_uri, operator_email, mode)| {
+                let redirect_uris: Vec<String> = serde_json::from_str(&redirect_uris_json)
+                    .map_err(|e| ApiError::Internal(format!("malformed redirect_uris: {e}")))?;
+                Ok::<Value, ApiError>(json!({
+                    "client_id": client_id,
+                    "client_name": client_name,
+                    "redirect_uris": redirect_uris,
+                    "logo_uri": logo_uri,
+                    "operator_email": operator_email,
+                    "status": "pending",
+                    "mode": mode,
+                }))
+            },
+        )
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Json(json!(clients)))
 }

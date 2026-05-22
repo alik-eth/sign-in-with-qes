@@ -17,14 +17,14 @@ use serde_json::{json, Value};
 use sqlx::SqlitePool;
 
 use super::DashboardState;
-use crate::clients::ClientStatus;
+use crate::clients::{ClientMode, ClientStatus};
 use crate::error::ApiError;
 use crate::operators::Operator;
 use crate::util;
 
 /// Columns selected for a client view: `client_id`, `client_name`,
 /// `redirect_uris` (JSON text), `status`, `logo_uri`, `rejection_reason`,
-/// and whether a `client_secret` is set.
+/// whether a `client_secret` is set, and `mode`.
 type ClientRow = (
     String,
     String,
@@ -33,6 +33,7 @@ type ClientRow = (
     Option<String>,
     Option<String>,
     bool,
+    String,
 );
 
 /// One relying party owned by an operator, as fetched for the dashboard.
@@ -44,12 +45,21 @@ struct OwnedClient {
     logo_uri: Option<String>,
     rejection_reason: Option<String>,
     confidential: bool,
+    mode: ClientMode,
 }
 
 impl OwnedClient {
     fn from_row(row: ClientRow) -> Result<Self, ApiError> {
-        let (client_id, client_name, redirect_uris_json, status, logo_uri, rejection_reason, confidential) =
-            row;
+        let (
+            client_id,
+            client_name,
+            redirect_uris_json,
+            status,
+            logo_uri,
+            rejection_reason,
+            confidential,
+            mode,
+        ) = row;
         Ok(OwnedClient {
             client_id,
             client_name,
@@ -58,6 +68,7 @@ impl OwnedClient {
             logo_uri,
             rejection_reason,
             confidential,
+            mode: ClientMode::parse(&mode)?,
         })
     }
 
@@ -75,13 +86,14 @@ impl OwnedClient {
             "logo_uri": self.logo_uri,
             "rejection_reason": self.rejection_reason,
             "confidential": self.confidential,
+            "mode": self.mode.as_str(),
         }))
     }
 }
 
-/// The seven view columns, in `OwnedClient::from_row` order.
+/// The eight view columns, in `OwnedClient::from_row` order.
 const CLIENT_COLUMNS: &str = "client_id, client_name, redirect_uris, status,
-     logo_uri, rejection_reason, client_secret IS NOT NULL";
+     logo_uri, rejection_reason, client_secret IS NOT NULL, mode";
 
 /// Fetch one client the operator owns, or `404` if it does not exist or
 /// belongs to someone else — the per-operator ownership boundary.
@@ -114,6 +126,9 @@ pub struct CreateBody {
     redirect_uris: Vec<String>,
     /// `true` ⇒ a confidential client — issued a `client_secret`.
     confidential: bool,
+    /// Verification mode — `"regular"` (default) or `"privacy"`. Set once
+    /// at creation; the edit handler does not accept it (immutable).
+    mode: Option<String>,
 }
 
 /// `POST /dashboard/api/clients` — register a new client, owned by the
@@ -123,6 +138,16 @@ pub async fn create(
     operator: Operator,
     Json(body): Json<CreateBody>,
 ) -> Result<Response, ApiError> {
+    // Verification mode — default `regular`, immutable after creation.
+    let mode = match body.mode.as_deref() {
+        None | Some("regular") => ClientMode::Regular,
+        Some("privacy") => ClientMode::Privacy,
+        Some(other) => {
+            return Err(ApiError::BadRequest(format!(
+                "mode must be 'regular' or 'privacy', got '{other}'"
+            )))
+        }
+    };
     let client_id = format!("rp_{}", util::random_hex(16));
     let client_secret = body
         .confidential
@@ -133,14 +158,15 @@ pub async fn create(
     sqlx::query(
         "INSERT INTO relying_parties
             (client_id, client_name, redirect_uris, client_secret, created_at,
-             status, operator_email, logo_uri, rejection_reason)
-         VALUES (?, ?, ?, ?, datetime('now'), 'pending', ?, NULL, NULL)",
+             status, operator_email, logo_uri, rejection_reason, mode)
+         VALUES (?, ?, ?, ?, datetime('now'), 'pending', ?, NULL, NULL, ?)",
     )
     .bind(&client_id)
     .bind(&body.client_name)
     .bind(&redirect_uris_json)
     .bind(&client_secret)
     .bind(&operator.0)
+    .bind(mode.as_str())
     .execute(&state.db)
     .await?;
 
