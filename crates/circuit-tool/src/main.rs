@@ -56,8 +56,8 @@ fn print_usage() {
              privacy asset with --privacy).\n    \
              --privacy      Regenerate the 3a PRIVACY circuit variant\n                   \
              (schema 17) instead of the v16 circuit; --in-place then\n                   \
-             targets p7s_circuit_privacy.bin.zst. Requires --no-verify\n                   \
-             until the privacy smoke gate lands (3a Task 3).\n    \
+             targets p7s_circuit_privacy.bin.zst. The smoke test runs\n                   \
+             the privacy reload + prove + verify path.\n    \
              --verify       Run the reload + prove/verify smoke test\n                   \
              (default on; requires the `smoke-test` feature).\n    \
              --no-verify    Skip the smoke test (faster, but the\n                   \
@@ -113,14 +113,6 @@ fn parse_args() -> Result<Option<Args>> {
         (Some(p), false) => Output::File(p),
         (None, true) => Output::InPlace,
     };
-    // The privacy reload + prove/verify smoke gate is 3a Task 3 (#59);
-    // until it lands, `--privacy` cannot run the (v16-shaped) smoke test.
-    if privacy && verify {
-        return Err(anyhow!(
-            "--privacy currently requires --no-verify: the privacy reload + \
-             prove/verify smoke gate lands in 3a Task 3 (#59)"
-        ));
-    }
     Ok(Some(Args {
         output,
         verify,
@@ -237,7 +229,12 @@ fn run() -> Result<()> {
                 "circuit-tool: running reload + prove/verify smoke test \
                  (slow — full ECDSA proving) ..."
             );
-            smoke::smoke_test(&raw).context("smoke test on regenerated circuit")?;
+            if args.privacy {
+                smoke::privacy_smoke_test(&raw)
+                    .context("privacy smoke test on regenerated circuit")?;
+            } else {
+                smoke::smoke_test(&raw).context("smoke test on regenerated circuit")?;
+            }
             eprintln!("circuit-tool: smoke test PASSED (reload + prove + verify).");
         }
         #[cfg(not(feature = "smoke-test"))]
