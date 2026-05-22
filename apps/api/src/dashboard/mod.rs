@@ -6,11 +6,12 @@
 //! submodules.
 
 mod auth;
+mod clients;
 
 use std::sync::Arc;
 
 use axum::extract::FromRef;
-use axum::routing::{get, post};
+use axum::routing::{get, patch, post};
 use axum::Router;
 use sqlx::SqlitePool;
 
@@ -34,13 +35,23 @@ impl FromRef<DashboardState> for SqlitePool {
     }
 }
 
-/// Router for the operator dashboard API — magic-link auth + the `whoami`
-/// probe. Served same-origin under `/dashboard`, so no CORS layer.
+/// Router for the operator dashboard API — magic-link auth, the `whoami`
+/// probe, and operator-scoped client CRUD. Served same-origin under
+/// `/dashboard`, so no CORS layer.
 pub fn dashboard_router(state: DashboardState) -> Router {
     Router::new()
         .route("/dashboard/auth/request", post(auth::request))
         .route("/dashboard/auth/callback", get(auth::callback))
         .route("/dashboard/auth/logout", post(auth::logout))
         .route("/dashboard/api/whoami", get(auth::whoami))
+        .route(
+            "/dashboard/api/clients",
+            post(clients::create).get(clients::list),
+        )
+        .route("/dashboard/api/clients/{id}", patch(clients::patch))
+        .route(
+            "/dashboard/api/clients/{id}/rotate-secret",
+            post(clients::rotate_secret),
+        )
         .with_state(state)
 }

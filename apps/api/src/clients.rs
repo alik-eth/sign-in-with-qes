@@ -10,6 +10,42 @@ use sqlx::SqlitePool;
 
 use crate::error::ApiError;
 
+/// Review status of a relying party. A new client self-registered through
+/// the operator dashboard is `Pending`; only an `Approved` client may run
+/// the OIDC `/authorize` flow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClientStatus {
+    /// Awaiting admin review — cannot run logins.
+    Pending,
+    /// Admin-approved — may run logins.
+    Approved,
+    /// Admin-rejected — cannot run logins.
+    Rejected,
+}
+
+impl ClientStatus {
+    /// The `relying_parties.status` text representation.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ClientStatus::Pending => "pending",
+            ClientStatus::Approved => "approved",
+            ClientStatus::Rejected => "rejected",
+        }
+    }
+
+    /// Parse the `relying_parties.status` column text.
+    pub fn parse(s: &str) -> Result<Self, ApiError> {
+        match s {
+            "pending" => Ok(ClientStatus::Pending),
+            "approved" => Ok(ClientStatus::Approved),
+            "rejected" => Ok(ClientStatus::Rejected),
+            other => Err(ApiError::Internal(format!(
+                "relying party has an unknown status '{other}'"
+            ))),
+        }
+    }
+}
+
 /// A registered OIDC relying party.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RelyingParty {
@@ -21,6 +57,15 @@ pub struct RelyingParty {
     pub redirect_uris: Vec<String>,
     /// Confidential-client secret; `None` for a public (PKCE-only) client.
     pub client_secret: Option<String>,
+    /// Review status — gates whether the client may run the OIDC flow.
+    pub status: ClientStatus,
+    /// Email of the dashboard operator who owns this client; `None` for an
+    /// admin-seeded client (e.g. the `SIWQ_DEV` dev RP).
+    pub operator_email: Option<String>,
+    /// Optional logo URI the RP hosts, shown on the user consent screen.
+    pub logo_uri: Option<String>,
+    /// Why the client was rejected, when `status` is `Rejected`.
+    pub rejection_reason: Option<String>,
 }
 
 impl RelyingParty {
@@ -32,6 +77,11 @@ impl RelyingParty {
     pub fn allows_redirect(&self, redirect_uri: &str) -> bool {
         self.redirect_uris.iter().any(|u| u == redirect_uri)
     }
+
+    /// Whether this client is admin-approved and may run the OIDC flow.
+    pub fn is_approved(&self) -> bool {
+        self.status == ClientStatus::Approved
+    }
 }
 
 /// Look up a relying party by `client_id`.
@@ -39,15 +89,35 @@ pub async fn get_client(
     db: &SqlitePool,
     client_id: &str,
 ) -> Result<Option<RelyingParty>, ApiError> {
-    let row: Option<(String, String, String, Option<String>)> = sqlx::query_as(
-        "SELECT client_id, client_name, redirect_uris, client_secret
+    let row: Option<(
+        String,
+        String,
+        String,
+        Option<String>,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    )> = sqlx::query_as(
+        "SELECT client_id, client_name, redirect_uris, client_secret,
+                status, operator_email, logo_uri, rejection_reason
          FROM relying_parties WHERE client_id = ?",
     )
     .bind(client_id)
     .fetch_optional(db)
     .await?;
 
-    let Some((client_id, client_name, redirect_uris_json, client_secret)) = row else {
+    let Some((
+        client_id,
+        client_name,
+        redirect_uris_json,
+        client_secret,
+        status,
+        operator_email,
+        logo_uri,
+        rejection_reason,
+    )) = row
+    else {
         return Ok(None);
     };
     let redirect_uris: Vec<String> = serde_json::from_str(&redirect_uris_json).map_err(|e| {
@@ -60,6 +130,10 @@ pub async fn get_client(
         client_name,
         redirect_uris,
         client_secret,
+        status: ClientStatus::parse(&status)?,
+        operator_email,
+        logo_uri,
+        rejection_reason,
     }))
 }
 

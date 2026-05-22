@@ -1,0 +1,294 @@
+//! Integration tests for the operator dashboard client-CRUD API
+//! (`/dashboard/api/clients`) — create, list, edit, rotate-secret, the
+//! per-operator ownership boundary, and the re-review-on-edit rule.
+
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use axum::response::Response;
+use axum::Router;
+use serde_json::{json, Value};
+use sqlx::SqlitePool;
+use tower::ServiceExt;
+
+use siwq_api::config::Config;
+use siwq_api::dashboard::{dashboard_router, DashboardState};
+use siwq_api::db;
+use siwq_api::email::DevLogSender;
+use siwq_api::operators;
+
+async fn harness() -> (Router, SqlitePool) {
+    let db = db::connect("sqlite::memory:")
+        .await
+        .expect("open in-memory db");
+    let state = DashboardState {
+        db: db.clone(),
+        config: Arc::new(Config::for_test()),
+        email: Arc::new(DevLogSender::new()),
+    };
+    (dashboard_router(state), db)
+}
+
+/// Seed an operator session and return the `Cookie` header value.
+async fn operator_cookie(db: &SqlitePool, email: &str) -> String {
+    let session = operators::create_operator_session(db, email)
+        .await
+        .expect("seed an operator session");
+    format!("siwq_operator_session={session}")
+}
+
+async fn json_body(resp: Response) -> Value {
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .expect("read body");
+    serde_json::from_slice(&bytes).expect("parse json")
+}
+
+/// `POST /dashboard/api/clients` — returns `(status, body)`.
+async fn create_client(
+    router: &Router,
+    cookie: &str,
+    client_name: &str,
+    redirect_uris: &[&str],
+    confidential: bool,
+) -> (StatusCode, Value) {
+    let body = json!({
+        "client_name": client_name,
+        "redirect_uris": redirect_uris,
+        "confidential": confidential,
+    });
+    let resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/dashboard/api/clients")
+                .header("cookie", cookie)
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = resp.status();
+    (status, json_body(resp).await)
+}
+
+/// Read a relying party's `status` straight from the database.
+async fn client_status(db: &SqlitePool, client_id: &str) -> String {
+    sqlx::query_scalar("SELECT status FROM relying_parties WHERE client_id = ?")
+        .bind(client_id)
+        .fetch_one(db)
+        .await
+        .expect("the client row exists")
+}
+
+/// A created public client is `pending`, owned by the operator, and carries
+/// no `client_secret`.
+#[tokio::test]
+async fn create_public_client_is_pending_with_no_secret() {
+    let (router, db) = harness().await;
+    let cookie = operator_cookie(&db, "op-a@idp.test").await;
+
+    let (status, body) =
+        create_client(&router, &cookie, "Public RP", &["https://rp.test/cb"], false).await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let client_id = body["client_id"].as_str().expect("a client_id");
+    assert!(
+        body.get("client_secret").is_none() || body["client_secret"].is_null(),
+        "a public client has no secret"
+    );
+
+    let (st, operator): (String, String) =
+        sqlx::query_as("SELECT status, operator_email FROM relying_parties WHERE client_id = ?")
+            .bind(client_id)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert_eq!(st, "pending");
+    assert_eq!(operator, "op-a@idp.test");
+}
+
+/// A confidential client is created with a `client_secret`, returned once.
+#[tokio::test]
+async fn create_confidential_client_returns_a_secret() {
+    let (router, db) = harness().await;
+    let cookie = operator_cookie(&db, "op-a@idp.test").await;
+
+    let (status, body) =
+        create_client(&router, &cookie, "Confidential RP", &["https://rp.test/cb"], true).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert!(
+        body["client_secret"].as_str().is_some_and(|s| !s.is_empty()),
+        "a confidential client is handed a secret at creation"
+    );
+}
+
+/// `GET /dashboard/api/clients` lists only the calling operator's clients.
+#[tokio::test]
+async fn list_shows_only_the_callers_clients() {
+    let (router, db) = harness().await;
+    let cookie_a = operator_cookie(&db, "op-a@idp.test").await;
+    let cookie_b = operator_cookie(&db, "op-b@idp.test").await;
+
+    create_client(&router, &cookie_a, "A-one", &["https://a.test/1"], false).await;
+    create_client(&router, &cookie_a, "A-two", &["https://a.test/2"], false).await;
+    create_client(&router, &cookie_b, "B-one", &["https://b.test/1"], false).await;
+
+    let resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/dashboard/api/clients")
+                .header("cookie", &cookie_a)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = json_body(resp).await;
+    let clients = body.as_array().expect("a JSON array of clients");
+    assert_eq!(clients.len(), 2, "operator A sees exactly their two clients");
+    for c in clients {
+        assert!(c["client_name"].as_str().unwrap().starts_with("A-"));
+    }
+}
+
+/// `PATCH` updates a client the operator owns.
+#[tokio::test]
+async fn patch_updates_a_clients_name() {
+    let (router, db) = harness().await;
+    let cookie = operator_cookie(&db, "op-a@idp.test").await;
+    let (_, body) = create_client(&router, &cookie, "Old Name", &["https://rp.test/cb"], false).await;
+    let client_id = body["client_id"].as_str().unwrap().to_string();
+
+    let resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/dashboard/api/clients/{client_id}"))
+                .header("cookie", &cookie)
+                .header("content-type", "application/json")
+                .body(Body::from(json!({ "client_name": "New Name" }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let name: String =
+        sqlx::query_scalar("SELECT client_name FROM relying_parties WHERE client_id = ?")
+            .bind(&client_id)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert_eq!(name, "New Name");
+}
+
+/// Editing another operator's client is a `404` — the row is invisible.
+#[tokio::test]
+async fn patch_another_operators_client_is_404() {
+    let (router, db) = harness().await;
+    let cookie_a = operator_cookie(&db, "op-a@idp.test").await;
+    let cookie_b = operator_cookie(&db, "op-b@idp.test").await;
+    let (_, body) =
+        create_client(&router, &cookie_a, "A's client", &["https://a.test/cb"], false).await;
+    let client_id = body["client_id"].as_str().unwrap().to_string();
+
+    let resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/dashboard/api/clients/{client_id}"))
+                .header("cookie", &cookie_b)
+                .header("content-type", "application/json")
+                .body(Body::from(json!({ "client_name": "hijacked" }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+}
+
+/// Editing a sensitive field on an *approved* client reverts it to
+/// `pending` for re-review.
+#[tokio::test]
+async fn editing_a_sensitive_field_reverts_an_approved_client_to_pending() {
+    let (router, db) = harness().await;
+    let cookie = operator_cookie(&db, "op-a@idp.test").await;
+    let (_, body) = create_client(&router, &cookie, "RP", &["https://rp.test/cb"], false).await;
+    let client_id = body["client_id"].as_str().unwrap().to_string();
+
+    // Admin-approve it directly (the admin API arrives in Task 5).
+    sqlx::query("UPDATE relying_parties SET status = 'approved' WHERE client_id = ?")
+        .bind(&client_id)
+        .execute(&db)
+        .await
+        .unwrap();
+    assert_eq!(client_status(&db, &client_id).await, "approved");
+
+    let resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/dashboard/api/clients/{client_id}"))
+                .header("cookie", &cookie)
+                .header("content-type", "application/json")
+                .body(Body::from(json!({ "client_name": "Renamed RP" }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        client_status(&db, &client_id).await,
+        "pending",
+        "a sensitive edit must send an approved client back for re-review"
+    );
+}
+
+/// Rotating the secret issues a fresh secret and does **not** change status.
+#[tokio::test]
+async fn rotate_secret_issues_a_new_secret_without_changing_status() {
+    let (router, db) = harness().await;
+    let cookie = operator_cookie(&db, "op-a@idp.test").await;
+    let (_, created) =
+        create_client(&router, &cookie, "RP", &["https://rp.test/cb"], true).await;
+    let client_id = created["client_id"].as_str().unwrap().to_string();
+    let original_secret = created["client_secret"].as_str().unwrap().to_string();
+
+    sqlx::query("UPDATE relying_parties SET status = 'approved' WHERE client_id = ?")
+        .bind(&client_id)
+        .execute(&db)
+        .await
+        .unwrap();
+
+    let resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/dashboard/api/clients/{client_id}/rotate-secret"))
+                .header("cookie", &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let rotated = json_body(resp).await;
+    let new_secret = rotated["client_secret"].as_str().expect("a new secret");
+    assert_ne!(new_secret, original_secret, "the secret must actually change");
+
+    assert_eq!(
+        client_status(&db, &client_id).await,
+        "approved",
+        "rotating the secret must not trigger re-review"
+    );
+}
