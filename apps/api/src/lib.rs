@@ -78,6 +78,19 @@ pub async fn run() -> anyhow::Result<()> {
     let db = db::connect(&config.database_url).await?;
     tracing::info!("siwq-api: database ready ({})", config.database_url);
 
+    // SIWQ_DEV: auto-seed the deterministic dev relying party so a browser
+    // e2e harness can drive `/authorize` with no admin endpoint and no DB
+    // poking. Strictly dev-mode only (the server already refuses a
+    // non-loopback bind while dev mode is on); idempotent across restarts.
+    if config.dev_mode {
+        clients::seed_dev_relying_party(&db).await?;
+        tracing::warn!(
+            "SIWQ_DEV: seeded dev relying party '{}' (redirect_uri {})",
+            clients::DEV_RP_CLIENT_ID,
+            clients::DEV_RP_REDIRECT_URI,
+        );
+    }
+
     // The OIDC provider cannot run without a signing key and an
     // account-keying pepper — both are mandatory now that every route is
     // part of the OpenID Connect surface.

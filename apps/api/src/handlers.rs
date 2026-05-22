@@ -13,6 +13,7 @@
 
 use axum::extract::State;
 use axum::http::{header, HeaderValue, Method};
+use axum::response::Html;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Serialize;
@@ -24,6 +25,11 @@ use crate::state::AppState;
 use crate::{challenges, util};
 
 /// Build the non-OIDC application router (`/healthz`, `/auth/challenge`).
+///
+/// In `SIWQ_DEV` mode it additionally mounts `GET /dev-rp/callback` — the
+/// redirect target of the auto-seeded dev relying party (see
+/// [`crate::clients::seed_dev_relying_party`]). That route exists **only**
+/// under dev mode, so it is never reachable in production.
 pub fn build_router(state: AppState) -> Router {
     let cors = CorsLayer::new()
         .allow_origin(
@@ -34,11 +40,13 @@ pub fn build_router(state: AppState) -> Router {
         .allow_headers([header::CONTENT_TYPE, header::AUTHORIZATION])
         .allow_credentials(true);
 
-    Router::new()
+    let mut router = Router::new()
         .route("/healthz", get(healthz))
-        .route("/auth/challenge", post(post_challenge))
-        .layer(cors)
-        .with_state(state)
+        .route("/auth/challenge", post(post_challenge));
+    if state.config.dev_mode {
+        router = router.route("/dev-rp/callback", get(dev_rp_callback));
+    }
+    router.layer(cors).with_state(state)
 }
 
 // ---------------------------------------------------------------------------
@@ -47,6 +55,28 @@ pub fn build_router(state: AppState) -> Router {
 
 async fn healthz() -> Json<serde_json::Value> {
     Json(json!({ "status": "ok", "service": "siwq-api" }))
+}
+
+// ---------------------------------------------------------------------------
+// GET /dev-rp/callback  (SIWQ_DEV only)
+// ---------------------------------------------------------------------------
+
+/// The `SIWQ_DEV` dev relying party's `redirect_uri` landing page.
+///
+/// Mounted only in dev mode. The OIDC `/authorize` flow ends by navigating
+/// the browser to `redirect_uri?code=…`; for the auto-seeded dev RP that
+/// `redirect_uri` is this route. It is not a real relying party — it just
+/// answers `200` with a tiny page so the browser navigation completes
+/// cleanly and a browser e2e harness can assert on the final URL (and, if
+/// it likes, the body) rather than landing on a 404.
+async fn dev_rp_callback() -> Html<&'static str> {
+    Html(
+        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\">\
+         <title>SIWQ Dev RP</title>\
+         <body><h1>SIWQ Dev RP — callback received</h1>\
+         <p>This is the SIWQ_DEV test relying party. \
+         The authorization code is in the query string.</p></body></html>",
+    )
 }
 
 // ---------------------------------------------------------------------------

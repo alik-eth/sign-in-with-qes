@@ -87,6 +87,43 @@ pub async fn register_client(
     Ok(())
 }
 
+/// `client_id` of the deterministic relying party auto-seeded in `SIWQ_DEV`
+/// mode. `register_client` is Rust-only and there is no admin endpoint, so
+/// without this seed a browser e2e harness has no way to register an RP.
+pub const DEV_RP_CLIENT_ID: &str = "siwq-dev-rp";
+
+/// The dev RP's human-readable name, shown on the login page.
+pub const DEV_RP_CLIENT_NAME: &str = "SIWQ Dev RP";
+
+/// The dev RP's single registered `redirect_uri` — on the IdP's own origin,
+/// so the post-proof `window.location.assign` navigation resolves cleanly
+/// (a dev-mode-only `GET /dev-rp/callback` stub answers it).
+pub const DEV_RP_REDIRECT_URI: &str = "http://localhost:8787/dev-rp/callback";
+
+/// Idempotently seed the `SIWQ_DEV` test relying party.
+///
+/// Registers [`DEV_RP_CLIENT_ID`] as a public (PKCE-only) client —
+/// `client_secret` is `NULL`. `ON CONFLICT DO NOTHING` makes it safe to run
+/// on every dev-mode startup. Strictly dev-mode only: the caller
+/// ([`crate::run`]) gates it on [`crate::config::Config::dev_mode`], and the
+/// server already refuses a non-loopback bind while dev mode is on.
+pub async fn seed_dev_relying_party(db: &SqlitePool) -> Result<(), ApiError> {
+    let redirect_uris_json = serde_json::to_string(&[DEV_RP_REDIRECT_URI])
+        .map_err(|e| ApiError::Internal(format!("cannot serialize redirect_uris: {e}")))?;
+    sqlx::query(
+        "INSERT INTO relying_parties
+            (client_id, client_name, redirect_uris, client_secret, created_at)
+         VALUES (?, ?, ?, NULL, datetime('now'))
+         ON CONFLICT(client_id) DO NOTHING",
+    )
+    .bind(DEV_RP_CLIENT_ID)
+    .bind(DEV_RP_CLIENT_NAME)
+    .bind(&redirect_uris_json)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -142,6 +179,41 @@ mod tests {
     async fn get_client_is_none_for_an_unknown_client() {
         let (db, path) = temp_db().await;
         assert!(get_client(&db, "no-such-client").await.unwrap().is_none());
+        drop(db);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// `seed_dev_relying_party` registers the deterministic dev RP as a
+    /// public (PKCE-only) client, and is idempotent — running it again on a
+    /// startup where the RP already exists is a silent no-op, not an error.
+    #[tokio::test]
+    async fn seed_dev_relying_party_is_idempotent_and_public() {
+        let (db, path) = temp_db().await;
+
+        seed_dev_relying_party(&db).await.expect("first seed");
+        seed_dev_relying_party(&db)
+            .await
+            .expect("a second seed is a no-op, not a conflict error");
+
+        let rp = get_client(&db, DEV_RP_CLIENT_ID)
+            .await
+            .unwrap()
+            .expect("the dev RP is registered");
+        assert_eq!(rp.client_id, DEV_RP_CLIENT_ID);
+        assert_eq!(rp.client_name, DEV_RP_CLIENT_NAME);
+        assert_eq!(
+            rp.client_secret, None,
+            "the dev RP is a public PKCE client — no secret"
+        );
+        assert!(
+            rp.allows_redirect(DEV_RP_REDIRECT_URI),
+            "the seeded redirect_uri must be on the allowlist"
+        );
+        assert!(
+            !rp.allows_redirect("https://evil.example/callback"),
+            "the allowlist must stay exact-match"
+        );
+
         drop(db);
         let _ = std::fs::remove_file(&path);
     }

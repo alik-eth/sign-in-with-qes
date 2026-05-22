@@ -106,3 +106,43 @@ async fn dev_mode_challenge_is_fixture_bound() {
         );
     }
 }
+
+/// In `SIWQ_DEV` mode the dev RP's `redirect_uri` target answers `200`, so
+/// the post-proof `window.location.assign` browser navigation completes
+/// cleanly onto a real page rather than a 404.
+#[tokio::test]
+async fn dev_rp_callback_responds_in_dev_mode() {
+    let mut config = Config::for_test();
+    config.dev_mode = true;
+    let app = router_with(config).await;
+
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .uri("/dev-rp/callback")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+}
+
+/// The dev RP callback route exists **only** under `SIWQ_DEV` — outside dev
+/// mode it is absent (`404`), never reachable in production.
+#[tokio::test]
+async fn dev_rp_callback_is_absent_without_dev_mode() {
+    // `Config::for_test()` has `dev_mode = false`.
+    let app = router_with(Config::for_test()).await;
+
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .uri("/dev-rp/callback")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+}

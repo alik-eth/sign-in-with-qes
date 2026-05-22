@@ -181,6 +181,14 @@ SIWQ_DEV_NONCE=qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqo=   # 32 × 0xAA
 SIWQ_DEV_CONTEXT=0x                                            # SHA-256("0x") == blob context_hash
 ```
 
+`SIWQ_DEV` also auto-seeds a deterministic **dev relying party** at startup
+— `client_id=siwq-dev-rp`, `redirect_uri=http://localhost:8787/dev-rp/callback`,
+a public PKCE client — and mounts a `GET /dev-rp/callback` → `200` stub as
+its landing page. This lets a browser e2e harness drive the whole
+`/authorize` flow with no admin endpoint and no direct database writes. The
+seed is idempotent; both the RP and the callback route are dev-mode-only
+and never exist in production.
+
 `SIWQ_DEV` **disables anti-replay freshness** — the server refuses to bind
 to a non-loopback address while it is on, and logs a loud warning. Never
 enable it in production.
