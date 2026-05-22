@@ -7,7 +7,7 @@
 //! parser extracts the issuer pubkey from the CMS `certificates` SET
 //! and the circuit emits it as a public output.
 //!
-//! Output: `crates/p7s/fixtures/testanchor-a-binding-v12.qkb.p7s`.
+//! Output: `crates/p7s/fixtures/testanchor-a-binding.qkb.p7s`.
 //!
 //! Pinned values:
 //!   - stable_id = b"TINUA-1234567890" (16 bytes, DIIA RNOKPP shape)
@@ -127,7 +127,7 @@ fn build_issuer_name() -> Name {
 }
 
 fn main() {
-    eprintln!("gen_v12_fixture: building TestAnchorA v12 binding fixture...");
+    eprintln!("gen_anchor_a_fixture: building TestAnchorA v12 binding fixture...");
 
     // ── Keys (deterministic) ──────────────────────────────────────────
     let root_sk = derive_root_key();
@@ -291,7 +291,7 @@ fn main() {
             PathBuf::from_str(env!("CARGO_MANIFEST_DIR"))
                 .unwrap()
                 .join("fixtures")
-                .join("testanchor-a-binding-v12.qkb.p7s")
+                .join("testanchor-a-binding.qkb.p7s")
         });
     fs::write(&out_path, &p7s_der).expect("write fixture");
     eprintln!("  wrote {}", out_path.display());

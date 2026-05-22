@@ -7,7 +7,7 @@
 //! `stable_id` extraction, but only against *itself* (the same
 //! `cms` / `x509-cert` / `der` Rust stack). This KAT adds
 //! **independent-implementation** cross-validation: the expected values
-//! in `fixtures/kat-subject-serial-v14.json` were extracted by OpenSSL's
+//! in `fixtures/kat-subject-serial.json` were extracted by OpenSSL's
 //! C ASN.1 parser, which shares no code with the Rust crates the p7s
 //! parser is built on.
 //!
@@ -29,7 +29,7 @@ use std::path::PathBuf;
 use p7s::build_witness;
 
 /// The committed KAT — independently derived (see file header).
-const KAT_JSON: &str = include_str!("../fixtures/kat-subject-serial-v14.json");
+const KAT_JSON: &str = include_str!("../fixtures/kat-subject-serial.json");
 
 #[derive(Deserialize)]
 struct Kat {

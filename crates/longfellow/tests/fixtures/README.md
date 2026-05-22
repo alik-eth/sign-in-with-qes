@@ -13,11 +13,11 @@ tests. Used by:
 fixtures/
 ├── README.md                              ← this file
 └── p7s/
-    ├── testanchor-a-binding-v12.qkb.p7s   ← v16 anchor-A synthetic source (2-cert)
+    ├── testanchor-a-binding.qkb.p7s   ← v16 anchor-A synthetic source (2-cert)
     ├── blobs/                             ← v16 witness/public/proof blob bytes
-    │   ├── testanchor_a_v12_witness.bin   ← 4912 B; parses via p7s_zk
-    │   ├── testanchor_a_v12_public.bin    ← 165 B; parses via p7s_zk
-    │   └── testanchor_a_v12_proof.bin     ← sample v16 proof (non-golden)
+    │   ├── testanchor_a_witness.bin   ← 4912 B; parses via p7s_zk
+    │   ├── testanchor_a_public.bin    ← 165 B; parses via p7s_zk
+    │   └── testanchor_a_proof.bin     ← sample v16 proof (non-golden)
     └── reference/
         ├── czo-test-testsigner.p7s        ← CZO QTSP reference signer
         └── hu-microsec-mic-1.p7s          ← Hungarian Microsec reference
@@ -68,7 +68,7 @@ the upstream raw CAdES-BES CMS source; the blobs are what falls out of
 `p7s::build_witness(qkb_bytes, context)` + `p7s::to_v16_blobs()`.
 
 **Single-source coverage.** The workspace currently has only ONE
-v16-shape `.qkb.p7s` source (`testanchor-a-binding-v12.qkb.p7s`) whose
+v16-shape `.qkb.p7s` source (`testanchor-a-binding.qkb.p7s`) whose
 binding JSON carries a hardcoded `context` ("0x"). So the (witness,
 public) blob pair under `blobs/` is uniquely determined by that source.
 
@@ -93,10 +93,10 @@ the C++ build-time tool; that's out of scope for #74.
 
 ## Per-fixture provenance
 
-### `testanchor-a-binding-v12.qkb.p7s` (1889 B)
+### `testanchor-a-binding.qkb.p7s` (1889 B)
 
 **v16 synthetic fixture under the TestAnchorA root.** Produced by
-`cargo run -p p7s --bin gen_v12_fixture`. Deterministic — running the
+`cargo run -p p7s --bin gen_anchor_a_fixture`. Deterministic — running the
 generator twice produces byte-identical output. The `certificates` SET
 carries both the signer (leaf) cert and its issuer/root cert; under the
 off-circuit trusted-list design the host parser selects the signer via
@@ -118,10 +118,10 @@ Pre-v12.
 
 ## Update protocol
 
-If you regenerate any `*-v12.qkb.p7s` from
-`gen_v12_fixture.rs`, copy the output here AND update the
-`zk-eidas-p7s/fixtures/` source-of-truth — the two must stay in sync.
-The `gen_v12_fixture` generator is deterministic, so the only valid
+If you regenerate `testanchor-a-binding.qkb.p7s` from
+`gen_anchor_a_fixture.rs`, copy the output here AND update the
+`crates/p7s/fixtures/` source-of-truth — the two must stay in sync.
+The `gen_anchor_a_fixture` generator is deterministic, so the only valid
 trigger for an update is a schema-version bump or a pinned-seed
 change, both of which are spec-level events.
 

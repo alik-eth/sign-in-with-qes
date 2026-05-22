@@ -27,13 +27,13 @@ const FIXTURES_DIR = join(REPO_ROOT, 'crates/p7s/fixtures');
 
 const FIXTURE = {
   /** TRUSTED issuer (TestAnchorA) — on the QTSP trusted list ⇒ verify 200. */
-  trustedP7s: join(FIXTURES_DIR, 'testanchor-a-binding-v12.qkb.p7s'),
+  trustedP7s: join(FIXTURES_DIR, 'testanchor-a-binding.qkb.p7s'),
   /**
    * UNTRUSTED issuer (TestIssuerB) — a cryptographically VALID proof whose
    * issuer is not on the trusted list ⇒ 403 (distinct from a 401 crypto
    * rejection).
    */
-  untrustedP7s: join(FIXTURES_DIR, 'testissuer-b-binding-v14.qkb.p7s'),
+  untrustedP7s: join(FIXTURES_DIR, 'testissuer-b-binding.qkb.p7s'),
 } as const;
 // NOTE: the `.p7s` filenames keep stale v12/v14 suffixes — the *content* is
 // v16 (4-field binding JSON). The version-suffix rename is backlog #23.

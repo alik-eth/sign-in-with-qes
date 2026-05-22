@@ -11,9 +11,9 @@
 //! fixture, picks the signer cert (the non-self-signed one — subject DN
 //! != issuer DN), reads the serialNumber attribute OpenSSL parsed out
 //! of its subject DN, and writes the result to
-//! `fixtures/kat-subject-serial-v14.json`.
+//! `fixtures/kat-subject-serial.json`.
 //!
-//! The committed JSON is the static KAT; `tests/v14_subject_serial_kat.rs`
+//! The committed JSON is the static KAT; `tests/subject_serial_kat.rs`
 //! reads it and asserts the p7s Rust parser agrees. Only this
 //! regeneration step needs `openssl` on PATH — the test itself does not.
 //!
@@ -23,14 +23,14 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// v14 fixtures the KAT covers — every fixture `build_witness` accepts,
-/// so `tests/v14_subject_serial_kat.rs` can read back the parser's
+/// so `tests/subject_serial_kat.rs` can read back the parser's
 /// extracted offsets. Paths are relative to `crates/p7s/fixtures/`.
 /// (The rejected variable-sn fixtures — under-min / non-etsi / over-max
 /// — are deliberately excluded: `build_witness` rejects them, so there
 /// is no parser extraction to cross-check.)
 const FIXTURES: &[&str] = &[
-    "testanchor-a-binding-v12.qkb.p7s",
-    "testissuer-b-binding-v14.qkb.p7s",
+    "testanchor-a-binding.qkb.p7s",
+    "testissuer-b-binding.qkb.p7s",
     "variable-sn/vsn-08-min.qkb.p7s",
     "variable-sn/vsn-16-ua-regression.qkb.p7s",
     "variable-sn/vsn-22-interior.qkb.p7s",
@@ -168,7 +168,7 @@ fn main() {
         "  \"_comment\": \"v14 subject-serialNumber (stable_id) known-answer test. \
          The serialNumber values are extracted by OpenSSL — an ASN.1 implementation \
          independent of the cms/x509-cert/der Rust crates the p7s parser uses. \
-         tests/v14_subject_serial_kat.rs cross-checks the p7s parser against these. \
+         tests/subject_serial_kat.rs cross-checks the p7s parser against these. \
          Regenerate with `cargo run --release --bin gen_subject_serial_kat`.\",\n",
     );
     json.push_str(&format!("  \"oracle\": \"{}\",\n", json_escape(&openssl_version)));
@@ -202,7 +202,7 @@ fn main() {
     }
     json.push_str("  ]\n}\n");
 
-    let out_path = dir.join("kat-subject-serial-v14.json");
+    let out_path = dir.join("kat-subject-serial.json");
     std::fs::write(&out_path, &json).expect("write KAT JSON");
     eprintln!(
         "  wrote {} ({} vectors)",

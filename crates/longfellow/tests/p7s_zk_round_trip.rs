@@ -27,9 +27,9 @@ use longfellow::{
 
 use longfellow::circuit_data::P7S_CIRCUIT_V12_ZST;
 const WITNESS_BLOB: &[u8] =
-    include_bytes!("fixtures/p7s/blobs/testanchor_a_v12_witness.bin");
+    include_bytes!("fixtures/p7s/blobs/testanchor_a_witness.bin");
 const PUBLIC_BLOB: &[u8] =
-    include_bytes!("fixtures/p7s/blobs/testanchor_a_v12_public.bin");
+    include_bytes!("fixtures/p7s/blobs/testanchor_a_public.bin");
 
 fn load_circuit_bytes() -> Vec<u8> {
     zstd::decode_all(P7S_CIRCUIT_V12_ZST).expect("zstd decode of p7s circuit fixture")

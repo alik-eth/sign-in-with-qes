@@ -14,7 +14,7 @@
 //! The 16-byte case (`vsn-16-ua-regression`) is the backward-compat
 //! anchor: the v12 UA RNOKPP shape must still parse unchanged. The
 //! end-to-end prove+verify matrix lives in `p7s-circuit`
-//! (`tests/v13_variable_sn_prove.rs`).
+//! (`tests/variable_sn_prove.rs`).
 
 use p7s::{
     build_witness, compute_outputs, enroll_nullifier_v12, enroll_nullifier_v13,

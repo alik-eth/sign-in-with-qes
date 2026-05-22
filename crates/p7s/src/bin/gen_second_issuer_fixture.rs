@@ -2,7 +2,7 @@
 //!
 //! Builds a CAdES-BES-flavoured CMS SignedData document anchored under a
 //! DISTINCT issuer ("TestIssuerB") — a different root key, org, and
-//! holder stable-ID from the canonical `gen_v12_fixture` TestAnchorA
+//! holder stable-ID from the canonical `gen_anchor_a_fixture` TestAnchorA
 //! fixture. Same CMS shape, same v14 invariants, same byte-determinism.
 //!
 //! Purpose: the v14 off-circuit trusted-list redesign moved trust
@@ -12,7 +12,7 @@
 //! split needs a binding whose `issuer_pk` differs from TestAnchorA's.
 //! This fixture is that second, distinct issuer.
 //!
-//! Output: `crates/p7s/fixtures/testissuer-b-binding-v14.qkb.p7s`.
+//! Output: `crates/p7s/fixtures/testissuer-b-binding.qkb.p7s`.
 //!
 //! Pinned values:
 //!   - stable_id = b"TINUA-2000000002" (16 bytes, DIIA RNOKPP shape;
@@ -48,7 +48,7 @@ use x509_cert::serial_number::SerialNumber;
 use x509_cert::spki::SubjectPublicKeyInfoOwned;
 use x509_cert::time::Validity;
 
-// ── Deterministic seeds — DISTINCT from gen_v12_fixture's TestAnchorA ──
+// ── Deterministic seeds — DISTINCT from gen_anchor_a_fixture's TestAnchorA ──
 // A different root seed yields a different P-256 root key, hence a
 // different `issuer_pk` than TestAnchorA — the whole point of this
 // fixture.
@@ -293,7 +293,7 @@ fn main() {
             PathBuf::from_str(env!("CARGO_MANIFEST_DIR"))
                 .unwrap()
                 .join("fixtures")
-                .join("testissuer-b-binding-v14.qkb.p7s")
+                .join("testissuer-b-binding.qkb.p7s")
         });
     fs::write(&out_path, &p7s_der).expect("write fixture");
     eprintln!("  wrote {}", out_path.display());

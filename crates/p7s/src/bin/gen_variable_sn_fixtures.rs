@@ -6,7 +6,7 @@
 //! circuit work — see
 //! `docs/superpowers/specs/2026-05-21-variable-serialnumber-pan-eidas-design.md`.
 //!
-//! This is a parameterized sibling of `gen_v12_fixture.rs`: same
+//! This is a parameterized sibling of `gen_anchor_a_fixture.rs`: same
 //! deterministic TestAnchorA root/signer seeds (every fixture chains
 //! under the synthetic TestAnchorA issuer), same QKB binding JSON, same
 //! CMS assembly — only the `serialNumber` varies. `x509-cert`'s
@@ -53,7 +53,7 @@ use x509_cert::time::{Time, Validity};
 
 use p7s::DECLARATION_PHRASE;
 
-// ── Deterministic seeds (match gen_v12_fixture.rs / ANCHORS[0]) ───────
+// ── Deterministic seeds (match gen_anchor_a_fixture.rs / ANCHORS[0]) ───────
 const ROOT_SEED: &[u8] = b"zk-eidas-test-anchor-A-root-v1";
 const SIGNER_SEED_BASE: &[u8] = b"zk-eidas-test-anchor-A-signer-v1";
 

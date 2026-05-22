@@ -37,9 +37,9 @@ fn main() {
     };
 
     const WITNESS: &[u8] =
-        include_bytes!("../tests/fixtures/p7s/blobs/testanchor_a_v12_witness.bin");
+        include_bytes!("../tests/fixtures/p7s/blobs/testanchor_a_witness.bin");
     const PUBLIC: &[u8] =
-        include_bytes!("../tests/fixtures/p7s/blobs/testanchor_a_v12_public.bin");
+        include_bytes!("../tests/fixtures/p7s/blobs/testanchor_a_public.bin");
 
     const PAGE: u64 = 65536;
     let mem = || core::arch::wasm32::memory_size(0) as u64 * PAGE;

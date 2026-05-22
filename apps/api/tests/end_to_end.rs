@@ -24,11 +24,11 @@ use siwq_api::{build_router, db, public_blob, registry, util};
 /// Committed p7s test fixtures (TestAnchorA) — witness + public blob.
 const WITNESS_BLOB: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../../crates/longfellow/tests/fixtures/p7s/blobs/testanchor_a_v12_witness.bin"
+    "/../../crates/longfellow/tests/fixtures/p7s/blobs/testanchor_a_witness.bin"
 ));
 const PUBLIC_BLOB: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../../crates/longfellow/tests/fixtures/p7s/blobs/testanchor_a_v12_public.bin"
+    "/../../crates/longfellow/tests/fixtures/p7s/blobs/testanchor_a_public.bin"
 ));
 
 /// TestIssuerB QTSP root — a distinct CA the default trusted list does NOT

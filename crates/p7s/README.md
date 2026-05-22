@@ -67,12 +67,12 @@ own `serialNumber` field, which *does* change on renewal.
 
 Because `stable_id` is the nullifier root, its extraction is
 cross-validated against an **independent ASN.1 implementation** as
-defense-in-depth. `fixtures/kat-subject-serial-v14.json` holds the
+defense-in-depth. `fixtures/kat-subject-serial.json` holds the
 signer-cert subject `serialNumber` for every accepted v14 fixture, as
 extracted by **OpenSSL's C ASN.1 parser** — which shares no code with
 the `cms` / `x509-cert` / `der` Rust crates the p7s parser is built on.
 
-`tests/v14_subject_serial_kat.rs` reads that JSON and asserts the p7s
+`tests/subject_serial_kat.rs` reads that JSON and asserts the p7s
 parser agrees: same bytes, same length, and — importantly — that it did
 *not* grab the issuer DN's `serialNumber` (the QTSP registration code
 carries the identical 9-byte ASN.1 anchor; confusing the two would
@@ -113,14 +113,14 @@ pinned seeds, so re-running it produces byte-identical output (no
 `git diff`). Every fixture embeds the signer **and** the issuer cert in
 the CMS `certificates` SET.
 
-- `fixtures/testanchor-a-binding-v12.qkb.p7s` — the canonical TestAnchorA
-  binding (`gen_v12_fixture`). Holder `stable_id = TINUA-1234567890`,
+- `fixtures/testanchor-a-binding.qkb.p7s` — the canonical TestAnchorA
+  binding (`gen_anchor_a_fixture`). Holder `stable_id = TINUA-1234567890`,
   `holder_seed = [0x42; 32]`, `context = "0x"`.
 - `fixtures/variable-sn/*.qkb.p7s` — a matrix of 8 bindings under the
   TestAnchorA issuer that differ only in the holder cert's X.520
   `serialNumber` length/content (`gen_variable_sn_fixtures`). Drives the
   v13 variable-length-serialNumber tests.
-- `fixtures/testissuer-b-binding-v14.qkb.p7s` — a binding anchored under
+- `fixtures/testissuer-b-binding.qkb.p7s` — a binding anchored under
   a **distinct second issuer**, TestIssuerB (`gen_second_issuer_fixture`).
   Its emitted `issuer_pk` differs from TestAnchorA's, so the trusted-list
   accept-trusted / reject-untrusted split (Task #6) and the
@@ -138,12 +138,12 @@ is a schema-version bump or a pinned-seed change.
 
 ```bash
 # Verify byte-determinism: write to two temp paths, diff must be empty.
-cargo run --release --bin gen_v12_fixture -- /tmp/a.p7s
-cargo run --release --bin gen_v12_fixture -- /tmp/b.p7s
+cargo run --release --bin gen_anchor_a_fixture -- /tmp/a.p7s
+cargo run --release --bin gen_anchor_a_fixture -- /tmp/b.p7s
 cmp /tmp/a.p7s /tmp/b.p7s
 
 # Overwrite in place (no argument → writes to fixtures/).
-cargo run --release --bin gen_v12_fixture
+cargo run --release --bin gen_anchor_a_fixture
 cargo run --release --bin gen_variable_sn_fixtures
 cargo run --release --bin gen_second_issuer_fixture
 
@@ -152,23 +152,23 @@ cargo run --release --bin gen_subject_serial_kat
 ```
 
 The canonical TestAnchorA fixture is also mirrored at
-`crates/longfellow/tests/fixtures/p7s/testanchor-a-binding-v12.qkb.p7s`;
+`crates/longfellow/tests/fixtures/p7s/testanchor-a-binding.qkb.p7s`;
 if you regenerate it, copy it there too (see that crate's fixtures
 README).
 
 ## Tests
 
-- `tests/fixture_test_anchor_a_v12.rs` — end-to-end against the
+- `tests/fixture_test_anchor_a.rs` — end-to-end against the
   TestAnchorA fixture: `build_witness`, `host_verify`, `compute_outputs`,
   and the v12 nullifier / enroll_commit / enroll_nullifier helpers.
-- `tests/v12_declaration_kat.rs` — pins the 510-byte declaration phrase.
-- `tests/v13_variable_sn.rs` — variable-length `serialNumber`
+- `tests/declaration_kat.rs` — pins the 510-byte declaration phrase.
+- `tests/variable_sn.rs` — variable-length `serialNumber`
   accept/reject matrix against the `variable-sn/` fixtures.
-- `tests/v14_second_issuer.rs` — the second-issuer fixture parses and
+- `tests/second_issuer.rs` — the second-issuer fixture parses and
   host-verifies (its own chain is self-consistent), its `issuer_pk` is a
   well-formed SEC1 point distinct from TestAnchorA's, and that key
   round-trips through the v14 public blob.
-- `tests/v14_subject_serial_kat.rs` — cross-validates `stable_id`
+- `tests/subject_serial_kat.rs` — cross-validates `stable_id`
   extraction against OpenSSL's independent ASN.1 parser (see *KAT*
   above).
 

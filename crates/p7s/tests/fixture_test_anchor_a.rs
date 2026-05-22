@@ -8,13 +8,13 @@
 //! `nullifier`, and the `enroll_commit` output; this test no longer
 //! exercises any of them.
 //!
-//! The fixture was produced by `cargo run --bin gen_v12_fixture` —
+//! The fixture was produced by `cargo run --bin gen_anchor_a_fixture` —
 //! deterministic; running twice yields byte-identical bytes.
 
 use p7s::{build_witness, compute_outputs, enroll_nullifier_v12, host_verify};
 use sha2::{Digest, Sha256};
 
-const FIXTURE: &[u8] = include_bytes!("../fixtures/testanchor-a-binding-v12.qkb.p7s");
+const FIXTURE: &[u8] = include_bytes!("../fixtures/testanchor-a-binding.qkb.p7s");
 
 /// Stable_id pinned in the fixture's signer cert subject DN.
 const STABLE_ID: [u8; 16] = *b"TINUA-1234567890";

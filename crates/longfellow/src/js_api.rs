@@ -73,9 +73,9 @@ fn convert_error(error: anyhow::Error) -> MdocZkError {
 #[wasm_bindgen]
 pub fn p7s_prove_v12_fixture() -> Result<Vec<u8>, JsError> {
     const WITNESS: &[u8] =
-        include_bytes!("../tests/fixtures/p7s/blobs/testanchor_a_v12_witness.bin");
+        include_bytes!("../tests/fixtures/p7s/blobs/testanchor_a_witness.bin");
     const PUBLIC: &[u8] =
-        include_bytes!("../tests/fixtures/p7s/blobs/testanchor_a_v12_public.bin");
+        include_bytes!("../tests/fixtures/p7s/blobs/testanchor_a_public.bin");
     crate::p7s_zk::prove_v12(WITNESS, PUBLIC).map_err(|e| JsError::new(&format!("{e:#}")))
 }
 
@@ -86,7 +86,7 @@ pub fn p7s_prove_v12_fixture() -> Result<Vec<u8>, JsError> {
 #[wasm_bindgen]
 pub fn p7s_verify_v12_fixture(proof: &[u8]) -> Result<(), JsError> {
     const PUBLIC: &[u8] =
-        include_bytes!("../tests/fixtures/p7s/blobs/testanchor_a_v12_public.bin");
+        include_bytes!("../tests/fixtures/p7s/blobs/testanchor_a_public.bin");
     crate::p7s_zk::verify_v12(PUBLIC, proof)
         .map(|_| ())
         .map_err(|e| JsError::new(&format!("{e:#}")))

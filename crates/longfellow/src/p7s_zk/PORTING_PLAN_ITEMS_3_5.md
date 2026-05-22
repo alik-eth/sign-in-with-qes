@@ -480,8 +480,8 @@ use longfellow::p7s_zk::{P7sZkProver, P7sZkVerifier, parse_public_blob,
                          default_ligero_params_for_circuit};
 
 const COMPRESSED_CIRCUIT: &[u8] = include_bytes!("fixtures/p7s_zk/p7s_circuit_v12.bin.zst");
-const WITNESS_BLOB: &[u8] = include_bytes!("fixtures/p7s/blobs/testanchor_a_v12_witness.bin");
-const PUBLIC_BLOB: &[u8] = include_bytes!("fixtures/p7s/blobs/testanchor_a_v12_public.bin");
+const WITNESS_BLOB: &[u8] = include_bytes!("fixtures/p7s/blobs/testanchor_a_witness.bin");
+const PUBLIC_BLOB: &[u8] = include_bytes!("fixtures/p7s/blobs/testanchor_a_public.bin");
 
 #[test]
 fn p7s_v12_round_trip() {

@@ -26,7 +26,7 @@ const OID_SERIAL_NUMBER: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.4.
 /// The bytes encode the SPKI `AlgorithmIdentifier` SEQUENCE (OID
 /// `id-ecPublicKey` + OID `prime256v1`) followed by the BIT STRING
 /// header. These are universal across any P-256-issuing QTSP — the
-/// synthetic fixtures built by `gen_v12_fixture` /
+/// synthetic fixtures built by `gen_anchor_a_fixture` /
 /// `gen_second_issuer_fixture` use the same prefix by construction,
 /// matching the real DIIA QTSP 2311 layout.
 #[cfg_attr(feature = "test-bypass-host-anchors", allow(dead_code))]

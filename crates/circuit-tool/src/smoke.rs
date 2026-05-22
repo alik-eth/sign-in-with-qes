@@ -22,11 +22,11 @@ use longfellow::{
 // longfellow round-trip test uses. Baked in at compile time.
 const WITNESS_BLOB: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../longfellow/tests/fixtures/p7s/blobs/testanchor_a_v12_witness.bin"
+    "/../longfellow/tests/fixtures/p7s/blobs/testanchor_a_witness.bin"
 ));
 const PUBLIC_BLOB: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../longfellow/tests/fixtures/p7s/blobs/testanchor_a_v12_public.bin"
+    "/../longfellow/tests/fixtures/p7s/blobs/testanchor_a_public.bin"
 ));
 
 /// Reload the regenerated circuit and run a full prove → verify cycle.

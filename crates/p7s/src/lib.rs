@@ -28,7 +28,7 @@ pub use witness::{build_witness, P7sOffsets, P7sPublicOutputs, P7sWitness};
 /// Terms-of-Service / Privacy-Policy acceptance statement, in lockstep
 /// with the v15 removal of the holder `pk` field from the schema. The
 /// unit test `declaration_phrase_sha256_pinned` (in this module) and the
-/// KAT `crates/p7s/tests/v12_declaration_kat.rs` pin the canonical
+/// KAT `crates/p7s/tests/declaration_kat.rs` pin the canonical
 /// SHA-256 out-of-band so a silent paired edit fails review.
 pub const DECLARATION_PHRASE: &[u8; 473] = b"I, the Holder of the qualified electronic signature applied to this statement, confirm that I have read, understood, and accept the Sign in with QES Terms of Service and Privacy Policy in force at the time of this statement; that I consent to the processing of my personal data solely as described in that Privacy Policy, for the sole purposes of authenticating me and preventing duplicate enrolment; and that this acceptance is given freely and is legally binding upon me.";
 const _: () = assert!(DECLARATION_PHRASE.len() == 473);

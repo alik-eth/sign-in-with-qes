@@ -25,18 +25,18 @@
 //!     (the bytes `apps/api` reads back from a verified proof).
 //!
 //! Both fixtures are produced by deterministic generators
-//! (`gen_v12_fixture`, `gen_second_issuer_fixture`) — running either
+//! (`gen_anchor_a_fixture`, `gen_second_issuer_fixture`) — running either
 //! twice yields byte-identical output.
 
 use p7s::{build_witness, host_verify, to_v16_blobs, PUBLIC_BLOB_LEN};
 
-/// Canonical TestAnchorA v12 fixture (`gen_v12_fixture`).
+/// Canonical TestAnchorA v12 fixture (`gen_anchor_a_fixture`).
 const FIXTURE_ANCHOR_A: &[u8] =
-    include_bytes!("../fixtures/testanchor-a-binding-v12.qkb.p7s");
+    include_bytes!("../fixtures/testanchor-a-binding.qkb.p7s");
 
 /// Second, distinct issuer — TestIssuerB (`gen_second_issuer_fixture`).
 const FIXTURE_ISSUER_B: &[u8] =
-    include_bytes!("../fixtures/testissuer-b-binding-v14.qkb.p7s");
+    include_bytes!("../fixtures/testissuer-b-binding.qkb.p7s");
 
 #[test]
 fn second_issuer_fixture_parses_and_host_verifies() {

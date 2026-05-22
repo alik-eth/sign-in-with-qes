@@ -1,4 +1,4 @@
-//! KAT: the v12 fixture's binding JSON declaration field is exactly the
+//! KAT: the TestAnchorA fixture's binding JSON declaration field is exactly the
 //! 473-byte phrase enforced by vendor invariant 10 (`kDeclarationPhrase`
 //! in `vendor/longfellow-zk/lib/circuits/p7s/sub/declaration_whitelist.cc`).
 //!
@@ -10,13 +10,13 @@
 
 use p7s::{build_witness, DECLARATION_PHRASE};
 
-const FIXTURE_V12: &[u8] =
-    include_bytes!("../fixtures/testanchor-a-binding-v12.qkb.p7s");
+const FIXTURE: &[u8] =
+    include_bytes!("../fixtures/testanchor-a-binding.qkb.p7s");
 
 #[test]
-fn v12_fixture_declaration_phrase_matches_canonical() {
-    let witness = build_witness(FIXTURE_V12, b"0x")
-        .expect("build_witness must accept the v12 fixture");
+fn fixture_declaration_phrase_matches_canonical() {
+    let witness = build_witness(FIXTURE, b"0x")
+        .expect("build_witness must accept the fixture");
     let off = &witness.offsets;
     assert_eq!(
         off.json_declaration_len,
@@ -29,6 +29,6 @@ fn v12_fixture_declaration_phrase_matches_canonical() {
     assert_eq!(
         extracted,
         DECLARATION_PHRASE.as_slice(),
-        "v12 fixture's signed_content[decl_offset..+473] must equal DECLARATION_PHRASE byte-for-byte",
+        "fixture's signed_content[decl_offset..+473] must equal DECLARATION_PHRASE byte-for-byte",
     );
 }

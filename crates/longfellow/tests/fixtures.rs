@@ -86,9 +86,9 @@ fn load_fixture(rel: &str) -> Vec<u8> {
 }
 
 #[test]
-fn p7s_testanchor_a_v12_loads() {
-    let bytes = load_fixture("p7s/testanchor-a-binding-v12.qkb.p7s");
-    assert_der_long_form_sequence(&bytes, &fixture_path("p7s/testanchor-a-binding-v12.qkb.p7s"));
+fn p7s_testanchor_a_loads() {
+    let bytes = load_fixture("p7s/testanchor-a-binding.qkb.p7s");
+    assert_der_long_form_sequence(&bytes, &fixture_path("p7s/testanchor-a-binding.qkb.p7s"));
 }
 
 #[test]
@@ -259,7 +259,7 @@ fn mdoc_v6_v7_witness_metadata_json_parses() {
 // Static blobs at `crates/longfellow/tests/fixtures/p7s/blobs/` produced
 // one-shot by `cargo run --release --example dump_v12_blobs -p
 // zk-eidas-p7s-circuit` over the canonical TestAnchorA v12 source
-// (`testanchor-a-binding-v12.qkb.p7s`). These are the byte format the
+// (`testanchor-a-binding.qkb.p7s`). These are the byte format the
 // Rust p7s_zk parsers (`parse_witness_blob` / `parse_public_blob`)
 // consume — round-trip verifies my parser shipped in #71 actually
 // accepts production-shape bytes from the existing Rust host pipeline.
@@ -273,7 +273,7 @@ fn mdoc_v6_v7_witness_metadata_json_parses() {
 
 #[test]
 fn v16_witness_blob_parses_via_p7s_zk_parser() {
-    let path = fixture_path("p7s/blobs/testanchor_a_v12_witness.bin");
+    let path = fixture_path("p7s/blobs/testanchor_a_witness.bin");
     let bytes =
         std::fs::read(&path).unwrap_or_else(|e| panic!("read v12 witness blob {path:?}: {e}"));
     // Minimal sanity floor: real v12 witness is ~5 KB.
@@ -286,7 +286,7 @@ fn v16_witness_blob_parses_via_p7s_zk_parser() {
     let parsed = parse_witness_blob(&bytes)
         .unwrap_or_else(|e| panic!("v16 witness blob must round-trip parse: {e}"));
 
-    // Pinned via `gen_v12_fixture.rs`'s deterministic seeds: context = "0x".
+    // Pinned via `gen_anchor_a_fixture.rs`'s deterministic seeds: context = "0x".
     assert_eq!(parsed.context_len, 2, "context bytes are b\"0x\" → len 2");
     assert!(parsed.cert_tbs_len > 0, "cert_tbs must have content");
     assert!(parsed.signed_attrs_len > 0, "signed_attrs must have content");
@@ -294,7 +294,7 @@ fn v16_witness_blob_parses_via_p7s_zk_parser() {
 
 #[test]
 fn v16_public_blob_parses_via_p7s_zk_parser() {
-    let path = fixture_path("p7s/blobs/testanchor_a_v12_public.bin");
+    let path = fixture_path("p7s/blobs/testanchor_a_public.bin");
     let bytes =
         std::fs::read(&path).unwrap_or_else(|e| panic!("read v12 public blob {path:?}: {e}"));
     assert_eq!(
@@ -327,8 +327,8 @@ fn v16_blob_pair_cross_consistent() {
     // cross-check.
     use sha2::{Digest, Sha256};
 
-    let wit = std::fs::read(fixture_path("p7s/blobs/testanchor_a_v12_witness.bin")).unwrap();
-    let pub_ = std::fs::read(fixture_path("p7s/blobs/testanchor_a_v12_public.bin")).unwrap();
+    let wit = std::fs::read(fixture_path("p7s/blobs/testanchor_a_witness.bin")).unwrap();
+    let pub_ = std::fs::read(fixture_path("p7s/blobs/testanchor_a_public.bin")).unwrap();
 
     let parsed_w = parse_witness_blob(&wit).unwrap();
     let parsed_p = parse_public_blob(&pub_).unwrap();
