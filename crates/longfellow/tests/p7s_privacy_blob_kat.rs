@@ -16,12 +16,13 @@
 //! identical across modes) so the v16 fixture drives the privacy KAT.
 
 use longfellow::circuit_data::p7s_circuit_privacy_decompressed;
-use longfellow::p7s_zk::parse_public_blob;
 use longfellow::p7s_zk::privacy::{
     BLOB_SCHEMA_VERSION_PRIVACY, PUBLIC_BLOB_LEN_PRIVACY, WITNESS_BLOB_LEN_PRIVACY,
-    parse_public_blob_privacy, parse_witness_blob_privacy, prove_privacy,
+    derive_privacy_params, parse_public_blob_privacy, parse_witness_blob_privacy, prove_privacy,
     prove_privacy_with_circuit, verify_privacy, verify_privacy_with_circuit,
+    verify_privacy_with_verifier,
 };
+use longfellow::p7s_zk::{P7sZkVerifier, parse_public_blob};
 
 /// TestAnchorA synthetic source — the same 2-cert fixture the v16 blob
 /// KAT uses; the binding JSON is mode-agnostic.
@@ -209,4 +210,31 @@ fn prove_and_verify_against_explicit_circuit_bytes() {
     let outputs = verify_privacy_with_circuit(circuit, &public_blob, &proof)
         .expect("verify_privacy_with_circuit accepts the proof");
     assert_eq!(outputs.issuer_pk[0], 0x04, "issuer_pk is a SEC1 uncompressed point");
+}
+
+/// Build-once / verify-many: construct a `P7sZkVerifier` from the
+/// privacy circuit ONCE (`derive_privacy_params` + `P7sZkVerifier::new`)
+/// and verify repeatedly via `verify_privacy_with_verifier` with no
+/// per-call circuit decode — the pattern `apps/api`'s `PrivacyVerifier`
+/// uses, mirroring the v16 `ProofVerifier`.
+#[test]
+#[ignore = "long-running ECDSA proving (~5 s release / ~30 s debug) — \
+            run with --release --ignored --test-threads=1"]
+fn verify_privacy_with_a_prebuilt_verifier() {
+    let circuit = p7s_circuit_privacy_decompressed();
+    let (witness_blob, public_blob) = serialize_privacy();
+    let proof = prove_privacy(&witness_blob, &public_blob).expect("prove_privacy");
+
+    // Build the verifier once.
+    let (hash_params, sig_params) =
+        derive_privacy_params(circuit).expect("derive_privacy_params");
+    let verifier = P7sZkVerifier::new(circuit, hash_params, sig_params)
+        .expect("P7sZkVerifier::new on the privacy circuit");
+
+    // Verify repeatedly against the SAME pre-built verifier.
+    for _ in 0..2 {
+        let outputs = verify_privacy_with_verifier(&verifier, &public_blob, &proof)
+            .expect("verify_privacy_with_verifier accepts the proof");
+        assert_eq!(outputs.issuer_pk[0], 0x04, "issuer_pk is a SEC1 uncompressed point");
+    }
 }

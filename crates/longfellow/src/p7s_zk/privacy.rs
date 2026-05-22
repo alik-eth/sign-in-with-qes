@@ -208,10 +208,19 @@ fn fill_hash_mac_region_privacy(
 // Verifier (ungated — reachable under `--features verifier`).
 // ---------------------------------------------------------------------------
 
-/// Verify a privacy p7s proof against a `P7sZkVerifier` loaded with the
-/// privacy circuit. Returns the extracted public outputs. Privacy
-/// analogue of `P7sZkVerifier::verify`.
-fn verify_privacy_with(
+/// Verify a privacy p7s proof against a pre-built `P7sZkVerifier`
+/// (loaded with the privacy circuit). Returns the extracted public
+/// outputs — the privacy analogue of `P7sZkVerifier::verify`.
+///
+/// This is the **build-once / verify-many** entry point: construct the
+/// `P7sZkVerifier` once at startup ([`derive_privacy_params`] +
+/// `P7sZkVerifier::new`) and call this per request — verification is
+/// then a cheap call with no per-request circuit decode or Ligero-
+/// parameter derivation. The in-process `apps/api` privacy verifier
+/// uses this, mirroring the v16 `ProofVerifier`.
+/// [`verify_privacy_with_circuit`] is the stateless one-shot wrapper
+/// (it rebuilds the verifier each call — fine for tools, not a server).
+pub fn verify_privacy_with_verifier(
     verifier: &P7sZkVerifier,
     public_blob: &[u8],
     proof_bytes: &[u8],
@@ -307,12 +316,15 @@ pub fn verify_privacy_with_circuit(
     let (hash_params, sig_params) = derive_privacy_params(circuit_bytes)?;
     let verifier = P7sZkVerifier::new(circuit_bytes, hash_params, sig_params)
         .context("privacy verify: P7sZkVerifier::new failed")?;
-    verify_privacy_with(&verifier, public_blob, proof)
+    verify_privacy_with_verifier(&verifier, public_blob, proof)
 }
 
 /// Decode the back-to-back privacy circuits and derive their default
-/// Ligero parameters. Shared by the prover and verifier setup paths.
-fn derive_privacy_params(
+/// Ligero parameters — the verifier/prover-construction half of the
+/// build-once API. Pair it with `P7sZkVerifier::new` (or
+/// `P7sZkProver::new`) to build a reusable instance once at startup,
+/// then call [`verify_privacy_with_verifier`] per request.
+pub fn derive_privacy_params(
     circuit_bytes: &[u8],
 ) -> Result<(crate::ligero::LigeroParameters, crate::ligero::LigeroParameters), anyhow::Error> {
     let mut cursor = Cursor::new(circuit_bytes);
@@ -628,7 +640,7 @@ mod prove_impl {
         public_blob: &[u8],
         proof: &[u8],
     ) -> Result<P7sPrivacyPublicOutputs, anyhow::Error> {
-        verify_privacy_with(privacy_verifier()?, public_blob, proof)
+        verify_privacy_with_verifier(privacy_verifier()?, public_blob, proof)
     }
 
     /// Stateless privacy prove against caller-supplied **decompressed**
