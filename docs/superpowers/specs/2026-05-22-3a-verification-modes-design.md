@@ -21,7 +21,8 @@ is a real human, not *which* human.
 
 - **regular** — today's behavior: `enroll_nullifier`, uniqueness, an account.
 - **privacy** — personhood only: the proof attests "a valid QES from a trusted
-  issuer" and nothing else — no `enroll_nullifier`, no account, no identity.
+  issuer, held by a natural person" and nothing else — no `enroll_nullifier`,
+  no account, no identity.
 
 The constraint behind the split (the v16 `holder_seed` trilemma): renewal-stable
 uniqueness can only come from the low-entropy, tax-ID-derived nullifier, which
@@ -61,10 +62,18 @@ client, not a setting. Pre-3a clients and the `SIWQ_DEV` dev RP default to
 
 - **regular** mode uses the existing v16 p7s circuit, unchanged.
 - **privacy** mode uses a new **privacy circuit** — a copy of the v16 circuit
-  with the `enroll_nullifier` invariant (v16 invariant 12) and the
-  `enroll_nullifier` public output removed. Every other invariant — CMS,
-  certificate chain, `issuer_pk`, declaration, freshness — is unchanged. This is
-  a purely subtractive variant, the same class of change as v16 itself.
+  with the `enroll_nullifier` **public output** and its derivation removed, and
+  v16 invariant 12 **split**: v16 invariant 12 both (a) asserted the holder is a
+  natural person — the ETSI `[A-Z]{5}-` prefix on the certificate's X.520
+  `serialNumber` — and (b) derived `enroll_nullifier` from that identifier. The
+  privacy circuit **keeps (a)** as a standalone **natural-person invariant** and
+  **drops (b)**: it constrains the `[A-Z]{5}-` prefix internally over the
+  `serialNumber` witness but never extracts, derives from, or outputs the
+  identifier. Every other invariant — CMS, certificate chain, `issuer_pk`,
+  declaration, freshness — is unchanged. The privacy circuit thus still proves
+  **natural-personhood** (an organisational seal is rejected), it just proves
+  nothing that identifies *which* person. The `serialNumber` bytes remain a
+  **private witness** input; only the public `enroll_nullifier` output is gone.
 - The privacy public blob is `4 schema | 32 context_hash | 32 nonce |
   65 issuer_pk` = **133 bytes** (v16's 165 B minus the 32 B `enroll_nullifier`).
   It carries its **own schema version**, distinct from v16's `16`, so the
@@ -150,15 +159,20 @@ a deliberate consequence of "no uniqueness," not an oversight.
 - A regular-mode login is byte-for-byte the 2a/2b behavior; all 2a/2b tests
   stay green.
 - A regular proof submitted to a privacy client, and vice versa → rejected.
+- A QES from an **organisational seal** certificate (no ETSI `[A-Z]{5}-`
+  natural-person `serialNumber` prefix) → rejected by the privacy circuit's
+  natural-person invariant.
 - The privacy circuit's joint smoke gate (reload + prove + verify) is green;
   `cargo test` is green for `p7s`, `longfellow`, `siwq-api`.
 - A browser e2e for a privacy-mode login.
 
 ## Execution / work breakdown
 
-- **crypto-dev** — the privacy circuit: copy the v16 circuit, delete the
-  `enroll_nullifier` invariant + public output, assign the new schema version,
-  regenerate the asset. Can start immediately, in parallel with 2b.
+- **crypto-dev** — the privacy circuit: copy the v16 circuit, remove the
+  `enroll_nullifier` public output + its derivation, **retain the natural-person
+  invariant** (the ETSI `[A-Z]{5}-` `serialNumber` prefix check, with no
+  identifier extraction or output), assign the new schema version, regenerate
+  the asset. Can start immediately, in parallel with 2b.
 - **prover-dev** — the `crates/p7s` + `crates/longfellow` privacy prove/verify
   path: the 133-byte blob, the privacy layout, the privacy `js_api` entry,
   fixtures + KATs.
