@@ -35,6 +35,7 @@ use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 
 use anyhow::{anyhow, Context};
+use tower_http::services::{ServeDir, ServeFile};
 
 pub use handlers::build_router;
 pub use state::AppState;
@@ -125,8 +126,9 @@ pub async fn run() -> anyhow::Result<()> {
 
 /// Assemble the full application router: the non-OIDC routes
 /// ([`build_router`]), the OpenID Connect surface ([`oidc::router`]) —
-/// discovery, JWKS, `/authorize`, `/token`, `/userinfo` — and the 2b RP
-/// operator dashboard ([`dashboard::dashboard_router`]).
+/// discovery, JWKS, `/authorize`, `/token`, `/userinfo` — the 2b RP operator
+/// dashboard API ([`dashboard::dashboard_router`]), and the built
+/// `apps/dashboard` bundle served as static files at `/dashboard`.
 pub fn build_app(oidc_state: oidc::OidcState) -> axum::Router {
     let app_state = oidc_state.app.clone();
     let dashboard_state = dashboard::DashboardState {
@@ -135,9 +137,21 @@ pub fn build_app(oidc_state: oidc::OidcState) -> axum::Router {
         // 2b ships only the dev-mode logger; an SMTP sender is additive.
         email: Arc::new(email::DevLogSender::new()),
     };
+
+    // Serve the built apps/dashboard bundle, mirroring how apps/web is served
+    // at `/authorize`: the SPA shell (`index.html`) at the exact path
+    // `/dashboard`, its hashed assets under `/dashboard/assets`. The dashboard
+    // API routes live on distinct sub-paths (`/dashboard/auth/*`,
+    // `/dashboard/api/*`), so these static mounts never collide with them.
+    let dashboard_dist = app_state.config.dashboard_dist.clone();
+    let dashboard_shell = ServeFile::new(format!("{dashboard_dist}/index.html"));
+    let dashboard_assets = ServeDir::new(format!("{dashboard_dist}/assets"));
+
     build_router(app_state)
         .merge(oidc::router(oidc_state))
         .merge(dashboard::dashboard_router(dashboard_state))
+        .route_service("/dashboard", dashboard_shell)
+        .nest_service("/dashboard/assets", dashboard_assets)
 }
 
 /// Resolve a configured `host:port` into the socket address(es) to bind.
