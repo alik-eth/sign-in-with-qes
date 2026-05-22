@@ -227,16 +227,12 @@ pub struct SessionInfo {
 
 /// Look up a session token. Expired sessions are deleted and reported as
 /// absent.
-pub async fn lookup_session(
-    db: &SqlitePool,
-    token: &str,
-) -> Result<Option<SessionInfo>, ApiError> {
-    let row = sqlx::query(
-        "SELECT account_id, created_at, expires_at FROM sessions WHERE token = ?",
-    )
-    .bind(token)
-    .fetch_optional(db)
-    .await?;
+pub async fn lookup_session(db: &SqlitePool, token: &str) -> Result<Option<SessionInfo>, ApiError> {
+    let row =
+        sqlx::query("SELECT account_id, created_at, expires_at FROM sessions WHERE token = ?")
+            .bind(token)
+            .fetch_optional(db)
+            .await?;
 
     let Some(row) = row else {
         return Ok(None);

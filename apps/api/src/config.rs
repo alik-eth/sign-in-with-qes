@@ -32,15 +32,15 @@ impl Config {
     pub fn from_env() -> Self {
         let dev_mode = matches!(env_or("SIWQ_DEV", "0").as_str(), "1" | "true" | "TRUE");
         let dev_nonce = if dev_mode {
-            std::env::var("SIWQ_DEV_NONCE").ok().and_then(|s| {
-                match STANDARD.decode(s.trim()) {
+            std::env::var("SIWQ_DEV_NONCE")
+                .ok()
+                .and_then(|s| match STANDARD.decode(s.trim()) {
                     Ok(bytes) => Some(bytes),
                     Err(e) => {
                         tracing::warn!("SIWQ_DEV_NONCE is not valid base64 ({e}) — ignored");
                         None
                     }
-                }
-            })
+                })
         } else {
             None
         };

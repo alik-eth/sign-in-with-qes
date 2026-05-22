@@ -57,8 +57,10 @@ const OID_ECDSA_WITH_SHA256: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.
 const MAX_PATH_DEPTH: usize = 8;
 
 /// The embedded, hand-curated dev trust anchor (TestAnchorA QTSP root).
-static TESTANCHOR_A_ROOT_DER: &[u8] =
-    include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/trusted/testanchor-a-root.der"));
+static TESTANCHOR_A_ROOT_DER: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/trusted/testanchor-a-root.der"
+));
 
 /// Why an `issuer_pk` failed validation. Logged server-side; the client
 /// only ever sees a generic "issuer not trusted".
@@ -162,8 +164,9 @@ impl TrustedList {
             certs.push(parse_cert(label, der, true).with_context(|| format!("anchor {label}"))?);
         }
         for (label, der) in intermediates {
-            certs
-                .push(parse_cert(label, der, false).with_context(|| format!("intermediate {label}"))?);
+            certs.push(
+                parse_cert(label, der, false).with_context(|| format!("intermediate {label}"))?,
+            );
         }
         if !certs.iter().any(|c| c.is_anchor) {
             bail!("trusted list has no trust anchors");
@@ -269,13 +272,13 @@ fn parse_cert(label: &str, der: &[u8], is_anchor: bool) -> anyhow::Result<Truste
     let subject_der = tbs.subject.to_der().context("encode subject")?;
     let issuer_der = tbs.issuer.to_der().context("encode issuer")?;
 
-    let spki = tbs
-        .subject_public_key_info
-        .subject_public_key
-        .raw_bytes();
-    let public_key: [u8; 65] = spki
-        .try_into()
-        .map_err(|_| anyhow!("EC public key is not a 65-byte SEC1 point ({} bytes)", spki.len()))?;
+    let spki = tbs.subject_public_key_info.subject_public_key.raw_bytes();
+    let public_key: [u8; 65] = spki.try_into().map_err(|_| {
+        anyhow!(
+            "EC public key is not a 65-byte SEC1 point ({} bytes)",
+            spki.len()
+        )
+    })?;
     if public_key[0] != 0x04 {
         bail!("EC public key is not an uncompressed SEC1 point");
     }
@@ -394,8 +397,8 @@ fn time_to_unix(time: &x509_cert::time::Time) -> i64 {
 fn verify_signature(message: &[u8], signature: &[u8], public_key: &[u8; 65]) -> anyhow::Result<()> {
     let vk = VerifyingKey::from_sec1_bytes(public_key)
         .map_err(|e| anyhow!("bad SEC1 public key: {e}"))?;
-    let sig = DerSignature::try_from(signature)
-        .map_err(|e| anyhow!("bad DER ECDSA signature: {e}"))?;
+    let sig =
+        DerSignature::try_from(signature).map_err(|e| anyhow!("bad DER ECDSA signature: {e}"))?;
     vk.verify(message, &sig)
         .map_err(|_| anyhow!("ECDSA signature verification failed"))
 }
@@ -667,10 +670,7 @@ mod tests {
         let a = parsed("TestAnchorA Root", A_ROOT, true);
         assert_eq!(a.key_cert_sign, Some(true));
         // The synthetic fixtures carry no KeyUsage extension at all.
-        assert_eq!(
-            parsed("Synth Root", SYNTH_ROOT, true).key_cert_sign,
-            None
-        );
+        assert_eq!(parsed("Synth Root", SYNTH_ROOT, true).key_cert_sign, None);
     }
 
     #[test]

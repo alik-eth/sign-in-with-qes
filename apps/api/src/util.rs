@@ -50,7 +50,7 @@ pub fn b64_decode(s: &str) -> Result<Vec<u8>, ApiError> {
 /// Initialise tracing once; safe to call repeatedly (tests).
 pub fn init_tracing() {
     use tracing_subscriber::EnvFilter;
-    let filter = EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| EnvFilter::new("info,siwq_api=debug"));
+    let filter =
+        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info,siwq_api=debug"));
     let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
 }

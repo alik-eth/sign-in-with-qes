@@ -76,7 +76,11 @@ struct ChallengeResponse {
 }
 
 async fn post_challenge(State(st): State<AppState>) -> ApiResult<Json<ChallengeResponse>> {
-    let c = match (st.config.dev_mode, &st.config.dev_nonce, &st.config.dev_context) {
+    let c = match (
+        st.config.dev_mode,
+        &st.config.dev_nonce,
+        &st.config.dev_context,
+    ) {
         // SIWQ_DEV: every challenge carries the fixed fixture nonce + context
         // (with a fresh, single-use challenge_id each call) so a pre-signed
         // test `.p7s` clears the freshness check. The server refuses a
@@ -169,12 +173,11 @@ async fn post_verify(
 
     // Cryptographic verification — CPU-heavy, kept off the async runtime.
     let verifier = st.verifier.clone();
-    let outputs = tokio::task::spawn_blocking(move || {
-        verifier.verify(&public_blob_bytes, &proof_bytes)
-    })
-    .await
-    .map_err(|e| ApiError::Internal(format!("verification task failed: {e}")))?
-    .map_err(|e| ApiError::Unauthorized(format!("proof rejected: {e:#}")))?;
+    let outputs =
+        tokio::task::spawn_blocking(move || verifier.verify(&public_blob_bytes, &proof_bytes))
+            .await
+            .map_err(|e| ApiError::Internal(format!("verification task failed: {e}")))?
+            .map_err(|e| ApiError::Unauthorized(format!("proof rejected: {e:#}")))?;
 
     // ─── Trusted-issuer validation (off-circuit anchor design) ───────────
     // The ZK proof only attests that the signer cert's chain verifies under
@@ -187,17 +190,16 @@ async fn post_verify(
         .trusted_list
         .validate_issuer(&outputs.issuer_pk, util::now_unix())
     {
-        tracing::warn!("issuer rejected for challenge {}: {reason}", req.challenge_id);
+        tracing::warn!(
+            "issuer rejected for challenge {}: {reason}",
+            req.challenge_id
+        );
         return Err(ApiError::Forbidden("issuer not trusted".into()));
     }
 
     // Enrollment registry — UNIQUE enroll_nullifier ⇒ 1 human = 1 account.
-    let login = registry::register_or_login(
-        &st.db,
-        &outputs.enroll_nullifier,
-        &outputs.issuer_pk,
-    )
-    .await?;
+    let login =
+        registry::register_or_login(&st.db, &outputs.enroll_nullifier, &outputs.issuer_pk).await?;
 
     // Issue a session.
     let session =

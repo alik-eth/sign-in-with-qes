@@ -73,11 +73,7 @@ impl ProofVerifier {
     /// Returns the extracted public outputs (`enroll_nullifier`,
     /// `issuer_pk`, ...) on success. CPU-heavy — callers should run this
     /// off the async runtime (`tokio::task::spawn_blocking`).
-    pub fn verify(
-        &self,
-        public_blob: &[u8],
-        proof: &[u8],
-    ) -> anyhow::Result<P7sV12PublicOutputs> {
+    pub fn verify(&self, public_blob: &[u8], proof: &[u8]) -> anyhow::Result<P7sV12PublicOutputs> {
         self.inner
             .verify(public_blob, proof)
             .context("p7s proof verification")

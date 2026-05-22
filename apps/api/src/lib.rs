@@ -103,9 +103,9 @@ fn bind_targets(bind_addr: &str) -> anyhow::Result<Vec<SocketAddr>> {
             SocketAddr::from((Ipv6Addr::LOCALHOST, port)),
         ])
     } else {
-        Ok(vec![bind_addr
-            .parse::<SocketAddr>()
-            .map_err(|e| anyhow!("SIWQ_BIND '{bind_addr}' is not a socket address: {e}"))?])
+        Ok(vec![bind_addr.parse::<SocketAddr>().map_err(|e| {
+            anyhow!("SIWQ_BIND '{bind_addr}' is not a socket address: {e}")
+        })?])
     }
 }
 
@@ -182,7 +182,9 @@ mod tests {
             assert_eq!(targets.len(), 2, "{addr} should expand to two targets");
             assert!(targets.iter().any(|a| a.is_ipv4()));
             assert!(targets.iter().any(|a| a.is_ipv6()));
-            assert!(targets.iter().all(|a| a.port() == 8787 && a.ip().is_loopback()));
+            assert!(targets
+                .iter()
+                .all(|a| a.port() == 8787 && a.ip().is_loopback()));
         }
     }
 

@@ -69,7 +69,9 @@ async fn test_state_trusting(trusted_list: TrustedList) -> AppState {
 }
 
 async fn test_state_full(config: Config, trusted_list: TrustedList) -> AppState {
-    let db = db::connect("sqlite::memory:").await.expect("open in-memory db");
+    let db = db::connect("sqlite::memory:")
+        .await
+        .expect("open in-memory db");
     AppState {
         verifier: test_verifier(),
         trusted_list: Arc::new(trusted_list),
@@ -137,7 +139,11 @@ async fn full_flow_verifies_and_enforces_unique_enrollment() {
         .oneshot(verify_request("chal_one"))
         .await
         .unwrap();
-    assert_eq!(resp1.status(), StatusCode::OK, "first verify should succeed");
+    assert_eq!(
+        resp1.status(),
+        StatusCode::OK,
+        "first verify should succeed"
+    );
     let v1 = json_body(resp1).await;
     assert_eq!(v1["is_new_account"], Value::Bool(true));
     let account_id = v1["account_id"].as_str().unwrap().to_string();
@@ -267,10 +273,7 @@ async fn untrusted_issuer_is_rejected_403() {
     .unwrap();
     let app = build_router(state);
 
-    let resp = app
-        .oneshot(verify_request("chal_untrusted"))
-        .await
-        .unwrap();
+    let resp = app.oneshot(verify_request("chal_untrusted")).await.unwrap();
     assert_eq!(
         resp.status(),
         StatusCode::FORBIDDEN,
