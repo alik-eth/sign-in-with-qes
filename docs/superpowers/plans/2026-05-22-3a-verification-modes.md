@@ -44,7 +44,7 @@
 - Create: the privacy circuit under `vendor/longfellow-zk/lib/circuits/p7s/` (crypto-dev's call on exact layout — a variant of the v16 `p7s_zk.cc`).
 - Create: `crates/longfellow/circuits/p7s_circuit_privacy.bin.zst` (the regenerated asset).
 
-- [ ] **Step 1: Copy the v16 circuit and remove the nullifier.** Starting from the v16 p7s circuit, delete **invariant 12** (`enroll_nullifier` preimage) and drop `enroll_nullifier` (256 wires) from the public outputs. Every other invariant — CMS, certificate chain, `issuer_pk`, declaration, freshness — is unchanged. Set `kBlobSchemaVersion` to **17** for this circuit; bump the transcript seed (e.g. `p7s-17-hash`).
+- [ ] **Step 1: Copy the v16 circuit and remove the nullifier.** Starting from the v16 p7s circuit, **split invariant 12**: v16 invariant 12 both (a) asserts natural-personhood — the ETSI `[A-Z]{5}-` prefix on the X.520 `serialNumber` — and (b) derives `enroll_nullifier` from that identifier. **Keep (a)** as a standalone natural-person invariant: constrain the `[A-Z]{5}-` prefix internally over the `serialNumber` witness, with **no** identifier extraction, derivation, or public output. **Drop (b)**: remove the `enroll_nullifier` derivation and drop `enroll_nullifier` (256 wires) from the public outputs. The `serialNumber` bytes remain a **private witness** input. Every other invariant — CMS, certificate chain, `issuer_pk`, declaration, freshness — is unchanged. Set `kBlobSchemaVersion` to **17** for this circuit; bump the transcript seed (e.g. `p7s-17-hash`). An organisational seal (no natural-person `serialNumber` prefix) must be rejected.
 
 - [ ] **Step 2: Recompute and regenerate.** Recompute the hash-circuit public-input count; regenerate the asset via `circuit-tool` to `crates/longfellow/circuits/p7s_circuit_privacy.bin.zst`.
 
@@ -224,7 +224,7 @@ git commit -m "test: 3a — privacy-mode end-to-end"
 
 ## Self-Review
 
-**Spec coverage:** the `mode` field — per-client, immutable, dashboard + admin (Tasks 4, 7) ✓ · the privacy circuit — v16 minus `enroll_nullifier`, schema 17, 133-byte blob (Tasks 1, 2) ✓ · joint smoke gate (Task 3) ✓ · mode-aware `/authorize` — privacy verify, no account, random `sub`, schema-mode match (Task 5) ✓ · `eidas-qes-personhood` acr + discovery (Task 5) ✓ · `apps/web` mode branch (Task 6) ✓ · consent shown every login in privacy mode (Task 5) ✓ · regular mode unchanged + 2a/2b tests green (Tasks 5, 8) ✓ · e2e (Task 8) ✓.
+**Spec coverage:** the `mode` field — per-client, immutable, dashboard + admin (Tasks 4, 7) ✓ · the privacy circuit — v16 minus `enroll_nullifier` derivation/output, natural-person invariant retained, schema 17, 133-byte blob (Tasks 1, 2) ✓ · joint smoke gate (Task 3) ✓ · mode-aware `/authorize` — privacy verify, no account, random `sub`, schema-mode match (Task 5) ✓ · `eidas-qes-personhood` acr + discovery (Task 5) ✓ · `apps/web` mode branch (Task 6) ✓ · consent shown every login in privacy mode (Task 5) ✓ · regular mode unchanged + 2a/2b tests green (Tasks 5, 8) ✓ · e2e (Task 8) ✓.
 
 **Placeholder scan:** schema 17, the 133-byte layout, `RelyingParty.mode` / `is_privacy()`, the `p7s_prove_privacy` export, and the test assertions are given concretely. Circuit-internal details (exact C++ file layout, transcript seed, public-input counts) are crypto-dev's to determine and report at Task 1 Step 4 — the same division of labor as the v16 plan.
 
