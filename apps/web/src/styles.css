@@ -190,6 +190,13 @@ body {
 
 /* ── idle panel ─────────────────────────────────────────────────────────── */
 
+.flow-title {
+  margin: 0 0 0.9rem;
+  font-size: 1.25rem;
+  font-weight: 650;
+  color: var(--ink);
+}
+
 .lead {
   margin: 0 0 1.2rem;
   font-size: 0.94rem;

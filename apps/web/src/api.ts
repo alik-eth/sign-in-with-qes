@@ -1,56 +1,18 @@
 /**
- * Client for `@siwq/api` — the Sign in with QES verification backend.
+ * Client for the IdP's `/authorize` flow.
  *
- * Contract (finalized by api-builder, Task #4):
- *   POST /auth/challenge → { challenge_id, nonce, context, expires_at }
- *   POST /auth/verify    { challenge_id, proof, public_blob } → session body
+ * `apps/web` is the hosted login UI of the `@siwq/api` OpenID Connect
+ * provider — it is served by the IdP itself at `GET /authorize`, so every
+ * call here is same-origin and the endpoint URLs come from the OIDC context
+ * island (`oidcContext.ts`), not a configured base URL.
  *
- * `proof` and `public_blob` are base64 strings. The server verifies the raw
- * `public_blob`; the client does not post a structured public-inputs object.
- *
- * `/auth/verify` returns 2xx with the session body on success; a 4xx with a
- * JSON `{ error }` body is a verification verdict (rejected / stale / reused
- * challenge); 5xx is a backend fault.
+ * Flow: `POST {challenge_url}` for a QES freshness challenge → prove →
+ * `POST {submit_url}` the proof. On success the IdP answers
+ * `200 { redirect_to }`; the caller navigates the browser there — the RP's
+ * `redirect_uri` carrying the authorization `code` (or `error`).
  */
 import type { Challenge, ProveResult } from './types';
-
-/** Base URL of `@siwq/api`. Override with the `VITE_API_BASE` env var. */
-const API_BASE = import.meta.env.VITE_API_BASE ?? 'http://localhost:8787';
-
-/** `POST /auth/verify` request body. */
-export interface VerifyRequest {
-  /** The `challenge_id` from the issuing `/auth/challenge` response. */
-  challenge_id: string;
-  /** Base64-encoded Longfellow proof bytes. */
-  proof: string;
-  /** Base64-encoded raw public blob the server verifies against. */
-  public_blob: string;
-}
-
-/** Successful `/auth/verify` — the session body. */
-export interface Session {
-  /** Opaque bearer token (`sess_<hex>`) — send as `Authorization: Bearer`. */
-  sessionToken: string;
-  /** Account id (`acct_<hex>`). */
-  accountId: string;
-  /** True on first-ever login for this person; false on a returning login. */
-  isNewAccount: boolean;
-  /** Session expiry, unix seconds. */
-  expiresAt: number;
-  /** Pseudonymous enrollment nullifier, hex — informational. */
-  enrollNullifier: string;
-}
-
-/**
- * Outcome of a verify call (transport failures throw instead).
- *
- * On failure, `status` is the HTTP status: `401` proof cryptographically
- * rejected · `403` proof valid but issuer not trusted · `400` malformed /
- * stale-challenge, etc.
- */
-export type VerifyResult =
-  | ({ ok: true } & Session)
-  | { ok: false; status: number; reason: string };
+import type { OidcContext } from './oidcContext';
 
 /** Base64-encode bytes for JSON transport. */
 function toBase64(bytes: Uint8Array): string {
@@ -62,67 +24,73 @@ function toBase64(bytes: Uint8Array): string {
 }
 
 /**
- * Request a fresh authentication challenge. Throws if the API is unreachable;
- * callers fall back to a locally generated challenge so the client flow still
- * runs without the backend up.
+ * Request a fresh QES challenge from the IdP (`challenge_url` from the OIDC
+ * context). Throws if the IdP is unreachable or errors.
  */
-export async function requestChallenge(): Promise<Challenge> {
-  const res = await fetch(`${API_BASE}/auth/challenge`, { method: 'POST' });
-  if (!res.ok) throw new Error(`challenge: API ${res.status}`);
+export async function requestChallenge(
+  challengeUrl: string,
+): Promise<Challenge> {
+  const res = await fetch(challengeUrl, { method: 'POST' });
+  if (!res.ok) throw new Error(`challenge request failed (HTTP ${res.status})`);
   return (await res.json()) as Challenge;
 }
 
 /**
- * POST a freshly produced proof + public blob to `@siwq/api`.
+ * Outcome of submitting the proof to `/authorize/verify`.
  *
- * - 2xx → `{ ok: true, session }`.
- * - 4xx → `{ ok: false, reason }` — a verification verdict, not an error.
- * - network failure / 5xx → throws (caller treats as backend-unavailable).
+ * - `ok: true` — the IdP resolved a redirect back to the relying party.
+ *   `redirectTo` carries either the authorization `code` (proof accepted) or
+ *   `error=access_denied` (proof rejected / issuer untrusted); either way the
+ *   browser navigates there and the RP takes over.
+ * - `ok: false` — an unredirectable IdP-side error (unknown client, bad
+ *   `redirect_uri`); rendered inline, never sent onward.
  */
-export async function postProof(
+export type SubmitResult =
+  | { ok: true; redirectTo: string }
+  | { ok: false; error: string };
+
+/**
+ * Submit the QES proof to the IdP's `/authorize/verify` (`submit_url` from the
+ * OIDC context), echoing the authorization-request fields. Throws on a
+ * transport failure or a 5xx (backend fault).
+ */
+export async function submitProof(
+  ctx: OidcContext,
   challengeId: string,
-  result: ProveResult,
-): Promise<VerifyResult> {
-  const body: VerifyRequest = {
+  prove: ProveResult,
+): Promise<SubmitResult> {
+  const body = {
+    client_id: ctx.client_id,
+    redirect_uri: ctx.redirect_uri,
+    state: ctx.state,
+    nonce: ctx.nonce,
+    code_challenge: ctx.code_challenge,
     challenge_id: challengeId,
-    proof: toBase64(result.proof),
-    public_blob: toBase64(result.publicBlob),
+    proof: toBase64(prove.proof),
+    public_blob: toBase64(prove.publicBlob),
   };
-  const res = await fetch(`${API_BASE}/auth/verify`, {
+  const res = await fetch(ctx.submit_url, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body),
   });
 
   if (res.ok) {
-    const d = (await res.json()) as {
-      session_token: string;
-      account_id: string;
-      is_new_account: boolean;
-      expires_at: number;
-      enroll_nullifier: string;
-    };
-    return {
-      ok: true,
-      sessionToken: d.session_token,
-      accountId: d.account_id,
-      isNewAccount: d.is_new_account,
-      expiresAt: d.expires_at,
-      enrollNullifier: d.enroll_nullifier,
-    };
+    const d = (await res.json()) as { redirect_to?: string };
+    if (!d.redirect_to) {
+      throw new Error('authorize: malformed response — missing redirect_to');
+    }
+    return { ok: true, redirectTo: d.redirect_to };
   }
   if (res.status >= 400 && res.status < 500) {
-    // 4xx is a verification verdict, not a transport error. Body is JSON
-    // `{ error }` — 401 `proof rejected: …` · 403 `issuer not trusted` · 400
-    // malformed/freshness · 404/409/410 challenge unknown/used/expired.
-    const body = (await res.json().catch(() => null)) as {
+    // An unredirectable IdP error — body is JSON `{ error }`.
+    const errBody = (await res.json().catch(() => null)) as {
       error?: string;
     } | null;
     return {
       ok: false,
-      status: res.status,
-      reason: body?.error || `rejected (HTTP ${res.status})`,
+      error: errBody?.error || `request rejected (HTTP ${res.status})`,
     };
   }
-  throw new Error(`verify: API ${res.status}`);
+  throw new Error(`authorize: IdP error (HTTP ${res.status})`);
 }

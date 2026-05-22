@@ -1,22 +1,16 @@
-import { useCallback, useRef, useState, type DragEvent } from 'react';
+import { useCallback, useMemo, useRef, useState, type DragEvent } from 'react';
 import { useProver, type FlowStatus } from './useProver';
-import type { ProveResult } from './types';
-import type { VerifyResult } from './api';
+import { readOidcContext, type OidcContext } from './oidcContext';
 
 /* ── formatting helpers ─────────────────────────────────────────────────── */
 
 const fmtSecs = (ms: number): string => `${(ms / 1000).toFixed(1)}s`;
-const fmtGiB = (bytes: number): string => `${(bytes / 2 ** 30).toFixed(2)} GiB`;
-const fmtKiB = (bytes: number): string => `${(bytes / 1024).toFixed(1)} KiB`;
-
-const shortHex = (hex: string): string =>
-  hex.length > 24 ? `${hex.slice(0, 14)}…${hex.slice(-8)}` : hex;
 
 /* ── progress copy ──────────────────────────────────────────────────────── */
 
 const PHASE: Partial<Record<FlowStatus, { title: string; note: string }>> = {
   preparing: {
-    title: 'Preparing your sign-in document',
+    title: 'Preparing your sign-in',
     note: 'Requesting a fresh challenge and assembling the document for you to sign.',
   },
   'loading-wasm': {
@@ -27,27 +21,26 @@ const PHASE: Partial<Record<FlowStatus, { title: string; note: string }>> = {
     title: 'Generating your zero-knowledge proof',
     note: 'This runs entirely on your device and takes roughly 15–20 seconds. Your QES never leaves this browser.',
   },
-  posting: {
-    title: 'Verifying with the server',
-    note: 'Sending the proof and its public outputs — never your signature.',
+  submitting: {
+    title: 'Submitting your proof',
+    note: 'Sending the proof and its public outputs to the identity provider — never your signature.',
   },
 };
 
-const STEPS = ['Prepare & sign', 'Prove in browser', 'Verify with server'] as const;
+const STEPS = ['Prepare & sign', 'Prove in browser', 'Complete sign-in'] as const;
 
 function stepIndex(status: FlowStatus): number {
   switch (status) {
     case 'idle':
-      return 0;
     case 'preparing':
     case 'awaiting-signature':
       return 0;
     case 'loading-wasm':
     case 'proving':
       return 1;
-    case 'posting':
+    case 'submitting':
+    case 'redirecting':
       return 2;
-    case 'done':
     case 'error':
       return 3;
   }
@@ -101,15 +94,21 @@ function Stepper({ status }: { status: FlowStatus }) {
   );
 }
 
-function StartPanel({ onBegin }: { onBegin: () => void }) {
+function StartPanel({
+  clientName,
+  onBegin,
+}: {
+  clientName: string;
+  onBegin: () => void;
+}) {
   return (
     <>
       <p className="lead">
-        Authenticate with your <strong>qualified electronic signature</strong>.
-        We prepare a short document for you to sign in your national eID / QES
-        application; your browser then builds a zero-knowledge proof locally —
-        the server learns only a pseudonymous enrollment identifier, never your
-        identity.
+        <strong>{clientName}</strong> uses Sign in with QES. Authenticate with
+        your <strong>qualified electronic signature</strong>: we prepare a short
+        document for you to sign in your national eID / QES application, and your
+        browser builds a zero-knowledge proof locally. {clientName} receives only
+        a pseudonymous identifier — never your identity.
       </p>
       <button className="btn" onClick={onBegin}>
         Begin sign-in
@@ -196,7 +195,10 @@ function ProgressPanel({
   elapsedMs: number;
 }) {
   const phase = PHASE[status];
-  const timed = status === 'loading-wasm' || status === 'proving' || status === 'posting';
+  const timed =
+    status === 'loading-wasm' ||
+    status === 'proving' ||
+    status === 'submitting';
   return (
     <div className="progress">
       <div className="spinner" aria-hidden="true" />
@@ -211,69 +213,12 @@ function ProgressPanel({
   );
 }
 
-function Readout({ prove }: { prove: ProveResult }) {
+function RedirectingPanel({ clientName }: { clientName: string }) {
   return (
-    <dl className="readout">
-      <div>
-        <dt>Proof size</dt>
-        <dd className="mono">{fmtKiB(prove.proof.byteLength)}</dd>
-      </div>
-      <div>
-        <dt>Prove time</dt>
-        <dd className="mono">{fmtSecs(prove.proveMs)}</dd>
-      </div>
-      <div>
-        <dt>Peak wasm memory</dt>
-        <dd className="mono">{fmtGiB(prove.peakBytes)}</dd>
-      </div>
-      <div>
-        <dt>Enrollment nullifier</dt>
-        <dd className="mono">{shortHex(prove.enrollNullifier)}</dd>
-      </div>
-    </dl>
-  );
-}
-
-function DonePanel({
-  prove,
-  api,
-  apiOffline,
-  onReset,
-}: {
-  prove: ProveResult;
-  api: VerifyResult | null;
-  apiOffline: string | null;
-  onReset: () => void;
-}) {
-  let tone: 'ok' | 'warn' | 'bad' = 'ok';
-  let title = 'Signed in';
-  let message = '';
-
-  if (api?.ok) {
-    tone = 'ok';
-    title = api.isNewAccount ? 'Welcome — account created' : 'Welcome back';
-    message = `Signed in · session ${shortHex(api.sessionToken)}`;
-  } else if (api && !api.ok) {
-    tone = 'bad';
-    title = api.status === 403 ? 'Issuer not trusted' : 'Proof rejected';
-    message = api.reason;
-  } else if (apiOffline) {
-    tone = 'warn';
-    title = 'Proof generated';
-    message = `Backend unreachable — proof was not submitted (${apiOffline}).`;
-  }
-
-  return (
-    <div className={`outcome outcome--${tone}`}>
-      <div className="outcome-badge" aria-hidden="true">
-        {tone === 'ok' ? '✓' : tone === 'warn' ? '!' : '✕'}
-      </div>
-      <h2 className="outcome-title">{title}</h2>
-      <p className="outcome-message">{message}</p>
-      <Readout prove={prove} />
-      <button className="btn btn--ghost" onClick={onReset}>
-        Sign in again
-      </button>
+    <div className="progress">
+      <div className="spinner" aria-hidden="true" />
+      <h2 className="progress-title">Signing you in</h2>
+      <p className="progress-note">Returning you to {clientName}…</p>
     </div>
   );
 }
@@ -299,10 +244,65 @@ function ErrorPanel({
   );
 }
 
+/** Shown when the page was opened outside an RP's `/authorize` redirect. */
+function NoContextPanel() {
+  return (
+    <div className="outcome outcome--warn">
+      <div className="outcome-badge" aria-hidden="true">
+        !
+      </div>
+      <h2 className="outcome-title">No sign-in request</h2>
+      <p className="outcome-message">
+        This is the Sign in with QES identity provider. Open it from a relying
+        party's sign-in link to authenticate.
+      </p>
+    </div>
+  );
+}
+
+/* ── the sign-in flow (mounted only with a valid OIDC context) ──────────── */
+
+function SignInApp({ ctx }: { ctx: OidcContext }) {
+  const prover = useProver(ctx);
+
+  return (
+    <main className="card">
+      <h1 className="flow-title">Sign in to {ctx.client_name}</h1>
+      <Stepper status={prover.status} />
+
+      {prover.status === 'idle' && (
+        <StartPanel
+          clientName={ctx.client_name}
+          onBegin={() => void prover.begin()}
+        />
+      )}
+      {prover.awaitingSignature && (
+        <SignaturePanel
+          onProvide={(f) => void prover.provideSignedFile(f)}
+          onCancel={prover.reset}
+        />
+      )}
+      {prover.busy && (
+        <ProgressPanel status={prover.status} elapsedMs={prover.elapsedMs} />
+      )}
+      {prover.status === 'redirecting' && (
+        <RedirectingPanel clientName={ctx.client_name} />
+      )}
+      {prover.status === 'error' && (
+        <ErrorPanel
+          error={prover.error ?? 'Unknown error'}
+          onReset={prover.reset}
+        />
+      )}
+    </main>
+  );
+}
+
 /* ── app shell ──────────────────────────────────────────────────────────── */
 
 export function App() {
-  const prover = useProver();
+  // The OIDC context is fixed for the lifetime of the page load.
+  const ctx = useMemo(() => readOidcContext(), []);
 
   return (
     <div className="app">
@@ -316,37 +316,18 @@ export function App() {
         </span>
       </header>
 
-      <main className="card">
-        <Stepper status={prover.status} />
-
-        {prover.status === 'idle' && (
-          <StartPanel onBegin={() => void prover.begin()} />
-        )}
-        {prover.awaitingSignature && (
-          <SignaturePanel
-            onProvide={(f) => void prover.provideSignedFile(f)}
-            onCancel={prover.reset}
-          />
-        )}
-        {prover.busy && (
-          <ProgressPanel status={prover.status} elapsedMs={prover.elapsedMs} />
-        )}
-        {prover.status === 'done' && prover.prove && (
-          <DonePanel
-            prove={prover.prove}
-            api={prover.api}
-            apiOffline={prover.apiOffline}
-            onReset={prover.reset}
-          />
-        )}
-        {prover.status === 'error' && (
-          <ErrorPanel error={prover.error ?? 'Unknown error'} onReset={prover.reset} />
-        )}
-      </main>
+      {ctx ? (
+        <SignInApp ctx={ctx} />
+      ) : (
+        <main className="card">
+          <NoContextPanel />
+        </main>
+      )}
 
       <footer className="foot">
         Your QES never leaves this device. Proving runs client-side in a Web
-        Worker; only the proof and its public outputs are sent to the server.
+        Worker; only the proof and its public outputs are sent to the identity
+        provider.
       </footer>
     </div>
   );
