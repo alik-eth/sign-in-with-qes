@@ -25,10 +25,11 @@ use axum::response::{Html, IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
 use serde_json::json;
+use sqlx::SqlitePool;
 
 use super::OidcState;
 use crate::error::ApiError;
-use crate::oidc::codes;
+use crate::oidc::{codes, consent};
 use crate::{accounts, challenges, clients, pairwise, public_blob, util};
 
 // ---------------------------------------------------------------------------
@@ -158,7 +159,18 @@ pub async fn verify(State(state): State<OidcState>, Json(req): Json<VerifyReques
     let state_param = req.state.as_deref();
 
     match run_authentication(&state, &req, &client).await {
-        Ok(code) => redirect_json(redirect_uri, "code", &code, state_param),
+        Ok(AuthOutcome::Code(code)) => redirect_json(redirect_uri, "code", &code, state_param),
+        Ok(AuthOutcome::ConsentRequired(ticket)) => {
+            // First login to this RP — the browser shows the consent screen
+            // and submits the decision to `/authorize/consent`.
+            Json(json!({
+                "consent_required": true,
+                "client_name": client.client_name.clone(),
+                "logo_uri": client.logo_uri.clone(),
+                "ticket": ticket,
+            }))
+            .into_response()
+        }
         Err(reason) => {
             tracing::info!("/authorize proof submission denied: {reason}");
             redirect_json(redirect_uri, "error", "access_denied", state_param)
@@ -166,14 +178,96 @@ pub async fn verify(State(state): State<OidcState>, Json(req): Json<VerifyReques
     }
 }
 
-/// The authentication core: validate the proof and mint an authorization
-/// code. Every failure is collapsed into a human-readable reason string —
-/// the caller turns that into an `access_denied` redirect.
+/// The outcome of a verified proof submission.
+enum AuthOutcome {
+    /// Consent is already on file — a fresh single-use authorization code.
+    Code(String),
+    /// First login to this relying party — a single-use consent ticket the
+    /// browser redeems at `/authorize/consent`.
+    ConsentRequired(String),
+}
+
+// ---------------------------------------------------------------------------
+// POST /authorize/consent  — the first-login consent decision
+// ---------------------------------------------------------------------------
+
+/// `POST /authorize/consent` request body.
+#[derive(Deserialize)]
+pub struct ConsentRequest {
+    /// The single-use consent ticket from `/authorize/verify`.
+    ticket: String,
+    /// The user's decision — `"allow"` or `"deny"`.
+    decision: String,
+}
+
+/// `POST /authorize/consent` — apply a user's first-time consent decision.
+///
+/// `allow` records the consent, mints the authorization code, and returns
+/// `200 { redirect_to }` carrying the `code`; `deny` returns
+/// `200 { redirect_to }` carrying `error=access_denied`. The proof was
+/// already verified at `/authorize/verify` — this endpoint trusts the
+/// single-use ticket and never re-verifies.
+pub async fn consent_decision(
+    State(state): State<OidcState>,
+    Json(req): Json<ConsentRequest>,
+) -> Response {
+    let db = &state.app.db;
+    let ctx = match consent::consume_consent_ticket(db, &req.ticket).await {
+        Ok(ctx) => ctx,
+        Err(_) => {
+            return ApiError::BadRequest("invalid or expired consent ticket".into())
+                .into_response()
+        }
+    };
+    let state_param = ctx.state.as_deref();
+
+    match req.decision.as_str() {
+        "allow" => match grant_consent(db, &ctx).await {
+            Ok(code) => redirect_json(&ctx.redirect_uri, "code", &code, state_param),
+            Err(reason) => {
+                tracing::info!("/authorize consent grant failed: {reason}");
+                redirect_json(&ctx.redirect_uri, "error", "access_denied", state_param)
+            }
+        },
+        "deny" => {
+            tracing::info!("/authorize consent denied by the user");
+            redirect_json(&ctx.redirect_uri, "error", "access_denied", state_param)
+        }
+        other => ApiError::BadRequest(format!(
+            "consent decision must be 'allow' or 'deny', got '{other}'"
+        ))
+        .into_response(),
+    }
+}
+
+/// Record consent and mint the authorization code for an `allow` decision.
+async fn grant_consent(
+    db: &SqlitePool,
+    ctx: &consent::AuthorizationContext,
+) -> Result<String, String> {
+    consent::record_consent(db, &ctx.account_key, &ctx.client_id)
+        .await
+        .map_err(|e| format!("recording consent failed: {e}"))?;
+    mint_code_for(
+        db,
+        &ctx.client_id,
+        &ctx.account_key,
+        ctx.nonce.as_deref(),
+        &ctx.code_challenge,
+    )
+    .await
+}
+
+/// The authentication core: verify the proof, resolve the account, and
+/// either mint an authorization code (consent already on file) or a consent
+/// ticket (first login to this relying party). Every failure is collapsed
+/// into a human-readable reason string — the caller turns that into an
+/// `access_denied` redirect.
 async fn run_authentication(
     state: &OidcState,
     req: &VerifyRequest,
     client: &clients::RelyingParty,
-) -> Result<String, String> {
+) -> Result<AuthOutcome, String> {
     let db = &state.app.db;
 
     let proof = util::b64_decode(&req.proof).map_err(|e| format!("proof is not base64: {e}"))?;
@@ -217,20 +311,56 @@ async fn run_authentication(
     let (account_key, _is_new) = accounts::resolve_account(db, pepper, &outputs.enroll_nullifier)
         .await
         .map_err(|e| format!("account resolution failed: {e}"))?;
-    let pairwise_sub = pairwise::pairwise_sub(db, &account_key, &client.client_id)
-        .await
-        .map_err(|e| format!("pairwise subject lookup failed: {e}"))?;
 
-    // Mint the single-use authorization code, bound to the PKCE challenge.
-    codes::mint_code(
+    // First login to this relying party routes through the consent screen;
+    // a returning user (an existing `consents` row) proceeds straight to a
+    // code. The proof has already been verified exactly once, above.
+    if !consent::has_consent(db, &account_key, &client.client_id)
+        .await
+        .map_err(|e| format!("consent lookup failed: {e}"))?
+    {
+        let ticket = consent::mint_consent_ticket(
+            db,
+            &consent::AuthorizationContext {
+                account_key: account_key.to_vec(),
+                client_id: client.client_id.clone(),
+                redirect_uri: req.redirect_uri.clone(),
+                state: req.state.clone(),
+                nonce: req.nonce.clone(),
+                code_challenge: req.code_challenge.clone(),
+            },
+        )
+        .await
+        .map_err(|e| format!("consent-ticket minting failed: {e}"))?;
+        return Ok(AuthOutcome::ConsentRequired(ticket));
+    }
+
+    let code = mint_code_for(
         db,
         &client.client_id,
-        &pairwise_sub,
+        &account_key,
         req.nonce.as_deref(),
         &req.code_challenge,
     )
-    .await
-    .map_err(|e| format!("authorization-code minting failed: {e}"))
+    .await?;
+    Ok(AuthOutcome::Code(code))
+}
+
+/// Resolve the relying party's pairwise subject and mint a single-use
+/// authorization code bound to the PKCE `S256` challenge.
+async fn mint_code_for(
+    db: &SqlitePool,
+    client_id: &str,
+    account_key: &[u8],
+    nonce: Option<&str>,
+    code_challenge: &str,
+) -> Result<String, String> {
+    let pairwise_sub = pairwise::pairwise_sub(db, account_key, client_id)
+        .await
+        .map_err(|e| format!("pairwise subject lookup failed: {e}"))?;
+    codes::mint_code(db, client_id, &pairwise_sub, nonce, code_challenge)
+        .await
+        .map_err(|e| format!("authorization-code minting failed: {e}"))
 }
 
 // ---------------------------------------------------------------------------

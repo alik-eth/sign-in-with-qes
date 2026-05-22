@@ -314,14 +314,19 @@ async fn submitting_a_verified_proof_redirects_with_an_authorization_code() {
     .await
     .expect("seed the QES challenge");
 
-    let resp = submit_proof(oidc::router(state.clone()), "chal-authz-1").await;
+    let app = oidc::router(state.clone());
+    let resp = submit_proof(app.clone(), "chal-authz-1").await;
+    assert_eq!(resp.status(), StatusCode::OK);
 
-    assert_eq!(
-        resp.status(),
-        StatusCode::OK,
-        "a verified proof yields a 200 with the relying-party redirect target"
-    );
-    let to = json_body(resp).await["redirect_to"]
+    // First login to this RP → the consent screen; allow it to obtain the
+    // relying-party redirect target carrying the authorization code.
+    let ticket = json_body(resp).await["ticket"]
+        .as_str()
+        .expect("a consent ticket on the first login")
+        .to_string();
+    let consent = post_consent(app, &ticket, "allow").await;
+    assert_eq!(consent.status(), StatusCode::OK);
+    let to = json_body(consent).await["redirect_to"]
         .as_str()
         .expect("a redirect_to field")
         .to_string();
@@ -366,6 +371,22 @@ async fn submit_proof(app: Router, challenge_id: &str) -> Response {
             .uri("/authorize/verify")
             .header("content-type", "application/json")
             .body(Body::from(body))
+            .unwrap(),
+    )
+    .await
+    .unwrap()
+}
+
+/// POST a consent decision (`allow` / `deny`) to `/authorize/consent`.
+async fn post_consent(app: Router, ticket: &str, decision: &str) -> Response {
+    app.oneshot(
+        Request::builder()
+            .method("POST")
+            .uri("/authorize/consent")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                serde_json::json!({ "ticket": ticket, "decision": decision }).to_string(),
+            ))
             .unwrap(),
     )
     .await
@@ -480,16 +501,14 @@ async fn a_replayed_challenge_is_denied() {
 
     let app = oidc::router(state);
 
-    // The first submission consumes the challenge and succeeds.
+    // The first submission verifies the proof, consuming the challenge, and
+    // reaches the (first-login) consent step.
     let first = submit_proof(app.clone(), "chal-replay").await;
     assert_eq!(first.status(), StatusCode::OK);
-    let first_to = json_body(first).await["redirect_to"]
-        .as_str()
-        .expect("a redirect_to field")
-        .to_string();
-    assert!(
-        query_param(&first_to, "code").is_some(),
-        "the first submission must mint a code: {first_to}"
+    assert_eq!(
+        json_body(first).await["consent_required"],
+        true,
+        "the first submission verifies the proof and consumes the challenge"
     );
 
     // The second submission reuses the now-consumed challenge — denied.

@@ -8,6 +8,7 @@
 
 pub mod authorize;
 pub mod codes;
+pub mod consent;
 pub mod discovery;
 pub mod jwt;
 pub mod token;
@@ -55,6 +56,7 @@ pub fn router(state: OidcState) -> Router {
             "/authorize/verify",
             post(authorize::verify).layer(DefaultBodyLimit::max(PROOF_BODY_LIMIT)),
         )
+        .route("/authorize/consent", post(authorize::consent_decision))
         .route("/token", post(token::token))
         .route("/userinfo", get(token::userinfo))
         .nest_service("/assets", assets)

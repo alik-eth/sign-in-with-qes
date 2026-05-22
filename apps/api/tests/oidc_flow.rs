@@ -222,10 +222,32 @@ async fn run_login(app: &Router, state: &OidcState, client_id: &str, redirect_ur
         StatusCode::OK,
         "a verified proof yields a 200 with the relying-party redirect target"
     );
-    let redirect_to = json_body(submit).await["redirect_to"]
-        .as_str()
-        .expect("a redirect_to field")
-        .to_string();
+    let submit_body = json_body(submit).await;
+    let redirect_to = if submit_body.get("consent_required").and_then(Value::as_bool)
+        == Some(true)
+    {
+        // First login to this RP — clear the consent screen with `allow`.
+        let ticket = submit_body["ticket"]
+            .as_str()
+            .expect("a consent ticket on the first login");
+        let consent = post_json(
+            app.clone(),
+            "/authorize/consent",
+            &serde_json::json!({ "ticket": ticket, "decision": "allow" }),
+        )
+        .await;
+        assert_eq!(consent.status(), StatusCode::OK, "consent allow succeeds");
+        json_body(consent).await["redirect_to"]
+            .as_str()
+            .expect("a redirect_to field")
+            .to_string()
+    } else {
+        // A returning user — straight to the code, no consent screen.
+        submit_body["redirect_to"]
+            .as_str()
+            .expect("a redirect_to field")
+            .to_string()
+    };
     assert!(redirect_to.starts_with(&format!("{redirect_uri}?")));
     assert_eq!(
         query_param(&redirect_to, "state").as_deref(),
