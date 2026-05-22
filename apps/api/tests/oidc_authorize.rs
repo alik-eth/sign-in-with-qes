@@ -31,6 +31,14 @@ const PUBLIC_BLOB: &[u8] = include_bytes!(concat!(
     "/../../crates/longfellow/tests/fixtures/p7s/blobs/testanchor_a_public.bin"
 ));
 
+/// TestIssuerB QTSP root — a CA the default trusted list does NOT contain.
+/// Builds a trusted list under which the TestAnchorA proof still verifies
+/// cryptographically, but its issuer is untrusted.
+const TESTISSUER_B_ROOT: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/fixtures/testissuer-b-root.der"
+));
+
 /// RFC 7636 Appendix B known-answer PKCE pair.
 const PKCE_VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 const PKCE_CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
@@ -64,12 +72,18 @@ fn fixture_proof() -> &'static [u8] {
 }
 
 async fn test_state() -> OidcState {
+    test_state_with_trusted_list(TrustedList::embedded_default().expect("build trusted list")).await
+}
+
+/// Build test state with a caller-supplied trusted list — for exercising the
+/// untrusted-issuer rejection path.
+async fn test_state_with_trusted_list(trusted_list: TrustedList) -> OidcState {
     let db = db::connect("sqlite::memory:")
         .await
         .expect("open in-memory db");
     let app = AppState {
         verifier: test_verifier(),
-        trusted_list: Arc::new(TrustedList::embedded_default().expect("build trusted list")),
+        trusted_list: Arc::new(trusted_list),
         db,
         config: Arc::new(Config::for_test()),
     };
@@ -282,30 +296,7 @@ async fn submitting_a_verified_proof_redirects_with_an_authorization_code() {
     .await
     .expect("seed the QES challenge");
 
-    let app = oidc::router(state.clone());
-    let body = serde_json::json!({
-        "client_id": "rp-1",
-        "redirect_uri": "https://rp.test/cb",
-        "state": "the-rp-state",
-        "nonce": "the-oidc-nonce",
-        "code_challenge": PKCE_CHALLENGE,
-        "challenge_id": "chal-authz-1",
-        "proof": util::b64_encode(fixture_proof()),
-        "public_blob": util::b64_encode(PUBLIC_BLOB),
-    })
-    .to_string();
-
-    let resp = app
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/authorize/verify")
-                .header("content-type", "application/json")
-                .body(Body::from(body))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
+    let resp = submit_proof(oidc::router(state.clone()), "chal-authz-1").await;
 
     assert_eq!(
         resp.status(),
@@ -328,4 +319,152 @@ async fn submitting_a_verified_proof_redirects_with_an_authorization_code() {
         Some("the-oidc-nonce"),
         "the authorization code carries the OIDC nonce"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Negative proof-submission tests (#42) — POST /authorize/verify rejections.
+// ---------------------------------------------------------------------------
+
+/// POST a fixture-proof submission to `/authorize/verify` for the standard
+/// test relying party, binding the QES `challenge_id`.
+async fn submit_proof(app: Router, challenge_id: &str) -> Response {
+    let body = serde_json::json!({
+        "client_id": "rp-1",
+        "redirect_uri": "https://rp.test/cb",
+        "state": "the-rp-state",
+        "nonce": "the-oidc-nonce",
+        "code_challenge": PKCE_CHALLENGE,
+        "challenge_id": challenge_id,
+        "proof": util::b64_encode(fixture_proof()),
+        "public_blob": util::b64_encode(PUBLIC_BLOB),
+    })
+    .to_string();
+    app.oneshot(
+        Request::builder()
+            .method("POST")
+            .uri("/authorize/verify")
+            .header("content-type", "application/json")
+            .body(Body::from(body))
+            .unwrap(),
+    )
+    .await
+    .unwrap()
+}
+
+/// Assert a response is a `302` back to the test RP with `error=access_denied`
+/// — the denial verdict for any post-validation authentication failure.
+fn assert_access_denied_redirect(resp: &Response) {
+    assert_eq!(
+        resp.status(),
+        StatusCode::FOUND,
+        "a denied submission must still 302 back to the relying party"
+    );
+    let loc = location(resp).expect("a redirect Location header");
+    assert!(
+        loc.starts_with("https://rp.test/cb?"),
+        "the redirect must target the registered URI: {loc}"
+    );
+    assert_eq!(
+        query_param(&loc, "error").as_deref(),
+        Some("access_denied"),
+        "a denied submission carries error=access_denied"
+    );
+    assert!(
+        query_param(&loc, "code").is_none(),
+        "a denied submission must never mint an authorization code"
+    );
+}
+
+/// A cryptographically valid proof whose issuer is not in the trusted list is
+/// denied — `302 error=access_denied`, never an authorization code. The
+/// off-circuit anchor check is load-bearing: a self-signed cert yields a
+/// perfectly valid ZK proof.
+#[tokio::test]
+async fn an_untrusted_issuer_is_denied() {
+    // A trusted list containing only TestIssuerB: the TestAnchorA proof
+    // verifies cryptographically, but its issuer is untrusted.
+    let list = TrustedList::from_ders(&[("TestIssuerB QTSP Root", TESTISSUER_B_ROOT)], &[])
+        .expect("build the TestIssuerB-only trusted list");
+    let state = test_state_with_trusted_list(list).await;
+    register_test_rp(&state, "rp-1", "RP One", "https://rp.test/cb").await;
+
+    let public = public_blob::parse(PUBLIC_BLOB).expect("parse the fixture public blob");
+    challenges::insert_challenge(
+        &state.app.db,
+        "chal-untrusted",
+        &public.nonce,
+        "fixture-context",
+        &public.context_hash,
+        300,
+    )
+    .await
+    .expect("seed the QES challenge");
+
+    let resp = submit_proof(oidc::router(state), "chal-untrusted").await;
+    assert_access_denied_redirect(&resp);
+}
+
+/// A proof whose nonce does not match the bound QES challenge is denied — the
+/// freshness binding is enforced before any account is touched.
+#[tokio::test]
+async fn a_mismatched_nonce_is_denied() {
+    let state = test_state().await;
+    register_test_rp(&state, "rp-1", "RP One", "https://rp.test/cb").await;
+
+    let public = public_blob::parse(PUBLIC_BLOB).expect("parse the fixture public blob");
+    // Seed the challenge with a nonce that is NOT the fixture proof's.
+    let wrong_nonce = [0x11u8; 32];
+    assert_ne!(
+        wrong_nonce.as_slice(),
+        public.nonce.as_slice(),
+        "the wrong nonce must genuinely differ from the fixture's"
+    );
+    challenges::insert_challenge(
+        &state.app.db,
+        "chal-bad-nonce",
+        &wrong_nonce,
+        "fixture-context",
+        &public.context_hash,
+        300,
+    )
+    .await
+    .expect("seed the QES challenge");
+
+    let resp = submit_proof(oidc::router(state), "chal-bad-nonce").await;
+    assert_access_denied_redirect(&resp);
+}
+
+/// A QES challenge is single-use: a second submission against an
+/// already-consumed challenge is denied.
+#[tokio::test]
+async fn a_replayed_challenge_is_denied() {
+    let state = test_state().await;
+    register_test_rp(&state, "rp-1", "RP One", "https://rp.test/cb").await;
+
+    let public = public_blob::parse(PUBLIC_BLOB).expect("parse the fixture public blob");
+    challenges::insert_challenge(
+        &state.app.db,
+        "chal-replay",
+        &public.nonce,
+        "fixture-context",
+        &public.context_hash,
+        300,
+    )
+    .await
+    .expect("seed the QES challenge");
+
+    let app = oidc::router(state);
+
+    // The first submission consumes the challenge and succeeds.
+    let first = submit_proof(app.clone(), "chal-replay").await;
+    assert_eq!(first.status(), StatusCode::FOUND);
+    let first_loc = location(&first).expect("a redirect Location header");
+    assert!(
+        query_param(&first_loc, "code").is_some(),
+        "the first submission must mint a code: {first_loc}"
+    );
+
+    // The second submission reuses the now-consumed challenge — denied.
+    let second = submit_proof(app, "chal-replay").await;
+    assert_access_denied_redirect(&second);
 }
