@@ -286,6 +286,217 @@ pub fn p7s_prove_privacy(
     })
 }
 
+// ─────────────────────────────────────────────────────────────────────
+// 3b — Proof of Adulthood wasm surface (schemas 18 / 19).
+// ─────────────────────────────────────────────────────────────────────
+
+/// Outcome of a real [`p7s_prove_adult`] run — the v18 regular+adult
+/// analogue of [`P7sProveResult`]. Carries the `enroll_nullifier`
+/// (regular-mode Sybil anchor) **and** the `reference_date` the IdP
+/// pinned for the in-circuit age check.
+#[wasm_bindgen]
+pub struct P7sAdultProveResult {
+    proof: Vec<u8>,
+    public_blob: Vec<u8>,
+    nonce: Vec<u8>,
+    enroll_nullifier: Vec<u8>,
+    issuer_pk: Vec<u8>,
+    reference_date: u32,
+}
+
+#[wasm_bindgen]
+impl P7sAdultProveResult {
+    /// Serialized Longfellow v18 proof bytes (schema-18-prefixed).
+    #[wasm_bindgen(getter)]
+    pub fn proof(&self) -> Vec<u8> {
+        self.proof.clone()
+    }
+    /// Canonical 169-byte v18 public blob — the statement the server
+    /// re-verifies the proof against
+    /// (`longfellow::p7s_zk::adult::verify_adult`).
+    #[wasm_bindgen(getter)]
+    pub fn public_blob(&self) -> Vec<u8> {
+        self.public_blob.clone()
+    }
+    /// Freshness nonce from the binding JSON (32 bytes).
+    #[wasm_bindgen(getter)]
+    pub fn nonce(&self) -> Vec<u8> {
+        self.nonce.clone()
+    }
+    /// `enroll_nullifier` — v18's regular-mode Sybil anchor (32 bytes).
+    #[wasm_bindgen(getter)]
+    pub fn enroll_nullifier(&self) -> Vec<u8> {
+        self.enroll_nullifier.clone()
+    }
+    /// Issuer/root public key (65-byte SEC1 uncompressed point).
+    #[wasm_bindgen(getter)]
+    pub fn issuer_pk(&self) -> Vec<u8> {
+        self.issuer_pk.clone()
+    }
+    /// `reference_date` (`YYYYMMDD` integer) the IdP pinned for the
+    /// in-circuit age check.
+    #[wasm_bindgen(getter)]
+    pub fn reference_date(&self) -> u32 {
+        self.reference_date
+    }
+}
+
+/// Prove a real user `.p7s` in **regular+adult** mode (3b Proof of
+/// Adulthood) with the Longfellow v18 adult prover.
+///
+/// Analogue of [`p7s_prove`] with an added `reference_date` argument
+/// (`YYYYMMDD` integer pinned by the IdP). The in-circuit adulthood
+/// module asserts `dob_int + 180000 <= reference_date`, where `dob_int`
+/// is the first 8 ASCII digits of the holder cert's UA UNZR attribute.
+///
+/// @param {Uint8Array} p7s_bytes - Raw PKCS#7/CMS `.p7s` DER bytes.
+/// @param {Uint8Array} challenge - The verifier-chosen context.
+/// @param {number} reference_date - `YYYYMMDD` integer (e.g. `20260523`).
+/// @returns {P7sAdultProveResult}
+#[wasm_bindgen(skip_jsdoc)]
+pub fn p7s_prove_adult(
+    p7s_bytes: &[u8],
+    challenge: &[u8],
+    reference_date: u32,
+) -> Result<P7sAdultProveResult, JsError> {
+    let witness = p7s::build_witness(p7s_bytes, challenge)
+        .map_err(|e| JsError::new(&format!("build_witness: {e}")))?;
+    let (witness_blob, public_blob) = p7s::to_v18_adult_blobs(&witness, reference_date)
+        .map_err(|e| JsError::new(&format!("adult blob serialization: {e}")))?;
+    let proof = crate::p7s_zk::adult::prove_adult(&witness_blob, &public_blob)
+        .map_err(|e| JsError::new(&format!("adult prove: {e:#}")))?;
+    let parsed = crate::p7s_zk::adult::parse_public_blob_adult(&public_blob)
+        .map_err(|e| JsError::new(&format!("parse adult public blob: {e:#}")))?;
+    Ok(P7sAdultProveResult {
+        proof,
+        public_blob,
+        nonce: parsed.nonce.to_vec(),
+        enroll_nullifier: parsed.enroll_nullifier.to_vec(),
+        issuer_pk: parsed.issuer_pk.to_vec(),
+        reference_date: parsed.reference_date,
+    })
+}
+
+/// Outcome of a real [`p7s_prove_privacy_adult`] run — the v19
+/// privacy+adult analogue. No `enroll_nullifier` getter (privacy mode
+/// emits no Sybil-linkable identity); carries `reference_date`.
+#[wasm_bindgen]
+pub struct P7sPrivacyAdultProveResult {
+    proof: Vec<u8>,
+    public_blob: Vec<u8>,
+    context_hash: Vec<u8>,
+    nonce: Vec<u8>,
+    issuer_pk: Vec<u8>,
+    reference_date: u32,
+}
+
+#[wasm_bindgen]
+impl P7sPrivacyAdultProveResult {
+    /// Serialized Longfellow v19 proof bytes (schema-19-prefixed).
+    #[wasm_bindgen(getter)]
+    pub fn proof(&self) -> Vec<u8> {
+        self.proof.clone()
+    }
+    /// Canonical 137-byte v19 public blob.
+    #[wasm_bindgen(getter)]
+    pub fn public_blob(&self) -> Vec<u8> {
+        self.public_blob.clone()
+    }
+    /// `SHA-256(context_bytes)` — invariant 9 (32 bytes).
+    #[wasm_bindgen(getter)]
+    pub fn context_hash(&self) -> Vec<u8> {
+        self.context_hash.clone()
+    }
+    /// Freshness nonce from the binding JSON (32 bytes).
+    #[wasm_bindgen(getter)]
+    pub fn nonce(&self) -> Vec<u8> {
+        self.nonce.clone()
+    }
+    /// Issuer/root public key (65-byte SEC1 uncompressed point).
+    #[wasm_bindgen(getter)]
+    pub fn issuer_pk(&self) -> Vec<u8> {
+        self.issuer_pk.clone()
+    }
+    /// `reference_date` (`YYYYMMDD` integer).
+    #[wasm_bindgen(getter)]
+    pub fn reference_date(&self) -> u32 {
+        self.reference_date
+    }
+}
+
+/// Prove a real user `.p7s` in **privacy+adult** mode (3a privacy + 3b
+/// adulthood) with the Longfellow v19 prover.
+///
+/// @param {Uint8Array} p7s_bytes
+/// @param {Uint8Array} challenge
+/// @param {number} reference_date
+/// @returns {P7sPrivacyAdultProveResult}
+#[wasm_bindgen(skip_jsdoc)]
+pub fn p7s_prove_privacy_adult(
+    p7s_bytes: &[u8],
+    challenge: &[u8],
+    reference_date: u32,
+) -> Result<P7sPrivacyAdultProveResult, JsError> {
+    let witness = p7s::build_witness(p7s_bytes, challenge)
+        .map_err(|e| JsError::new(&format!("build_witness: {e}")))?;
+    let (witness_blob, public_blob) = p7s::to_v19_privacy_adult_blobs(&witness, reference_date)
+        .map_err(|e| JsError::new(&format!("privacy+adult blob serialization: {e}")))?;
+    let proof = crate::p7s_zk::adult::prove_privacy_adult(&witness_blob, &public_blob)
+        .map_err(|e| JsError::new(&format!("privacy+adult prove: {e:#}")))?;
+    let parsed = crate::p7s_zk::adult::parse_public_blob_privacy_adult(&public_blob)
+        .map_err(|e| JsError::new(&format!("parse privacy+adult public blob: {e:#}")))?;
+    Ok(P7sPrivacyAdultProveResult {
+        proof,
+        public_blob,
+        context_hash: parsed.context_hash.to_vec(),
+        nonce: parsed.nonce.to_vec(),
+        issuer_pk: parsed.issuer_pk.to_vec(),
+        reference_date: parsed.reference_date,
+    })
+}
+
+/// Lightweight inspection result — what [`p7s_inspect`] returns to
+/// `apps/web`'s adulthood fail-fast pre-check. No proving.
+#[wasm_bindgen]
+pub struct P7sInspectResult {
+    country: String,
+    has_unzr: bool,
+}
+
+#[wasm_bindgen]
+impl P7sInspectResult {
+    /// 2-char ISO-3166 country code from the holder cert's ETSI
+    /// natural-person `serialNumber` prefix (e.g. `"UA"`). Empty if
+    /// the cert's serialNumber lacks the expected `[A-Z]{5}-` shape.
+    #[wasm_bindgen(getter)]
+    pub fn country(&self) -> String {
+        self.country.clone()
+    }
+    /// `true` iff the holder cert carries the UA UNZR attribute in
+    /// `subjectDirectoryAttributes` (pinned OID + DER shape).
+    #[wasm_bindgen(getter)]
+    pub fn has_unzr(&self) -> bool {
+        self.has_unzr
+    }
+}
+
+/// Inspect a `.p7s` without proving — used by `apps/web`'s adulthood
+/// fail-fast pre-check (3b — Plan Task 7). Reports the holder cert's
+/// country code (from the ETSI serialNumber prefix) and whether the
+/// cert carries the UA UNZR attribute.
+///
+/// @param {Uint8Array} p7s_bytes - Raw PKCS#7/CMS `.p7s` DER bytes.
+/// @returns {P7sInspectResult}
+#[wasm_bindgen(skip_jsdoc)]
+pub fn p7s_inspect(p7s_bytes: &[u8]) -> Result<P7sInspectResult, JsError> {
+    let info = p7s::p7s_inspect(p7s_bytes)
+        .map_err(|e| JsError::new(&format!("p7s_inspect: {e}")))?;
+    Ok(P7sInspectResult {
+        country: info.country,
+        has_unzr: info.has_unzr,
+    })
+}
+
 /// Current wasm linear-memory size in bytes. wasm memory only ever grows,
 /// so reading this immediately after a prove yields that run's peak.
 #[wasm_bindgen]

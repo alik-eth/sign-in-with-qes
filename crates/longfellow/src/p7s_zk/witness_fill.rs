@@ -98,6 +98,7 @@ pub(crate) fn append_hash_private_region(
     wit: &ParsedWitness,
     ap: &[Field2_128; TOTAL_MAC_VALUES],
     derive_enroll_nullifier: bool,
+    unzr_offset_in_tbs: Option<u32>,
 ) -> HashSideShaWitnesses {
     // `out` is the public-input region only on entry — `HASH_PUB_TOTAL`
     // wires for v16, `HASH_PUB_TOTAL_PRIVACY` for the privacy variant
@@ -180,6 +181,16 @@ pub(crate) fn append_hash_private_region(
         u64::from(wit.subject_dn_start_offset_in_tbs),
         CERT_TBS_LEN_BITS,
     );
+
+    // 3b — Plan Task 3. Adult variants (schemas 18 / 19) push
+    // `unzr_offset_in_tbs` here, as an 11-bit `vinput` (same width as
+    // the subject offsets above — `kCertTbsLenBits = 11`). Wire-
+    // declaration order per crypto-dev's #66 Step-5 contract:
+    //   subject_sn_offset → subject_dn_start_offset → unzr_offset_in_tbs
+    //   → (v18 only) enroll_nullifier preimage → (v19 only) MAC ap.
+    if let Some(off) = unzr_offset_in_tbs {
+        push_uint(out, u64::from(off), CERT_TBS_LEN_BITS);
+    }
 
     // v16 (remove the passkey): the per-app `nullifier` and the
     // `enroll_commit` SHA witnesses are gone — the hash circuit no

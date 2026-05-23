@@ -16,12 +16,17 @@ mod verify;
 mod witness;
 
 pub use blob::{
-    to_v16_blobs, to_v17_privacy_blobs, PUBLIC_BLOB_LEN, PUBLIC_BLOB_LEN_PRIVACY,
-    WITNESS_BLOB_LEN, WITNESS_BLOB_LEN_PRIVACY,
+    to_v16_blobs, to_v17_privacy_blobs, to_v18_adult_blobs, to_v19_privacy_adult_blobs,
+    PUBLIC_BLOB_LEN, PUBLIC_BLOB_LEN_ADULT, PUBLIC_BLOB_LEN_PRIVACY, PUBLIC_BLOB_LEN_PRIVACY_ADULT,
+    WITNESS_BLOB_LEN, WITNESS_BLOB_LEN_ADULT, WITNESS_BLOB_LEN_PRIVACY,
+    WITNESS_BLOB_LEN_PRIVACY_ADULT,
 };
 pub use outputs::{compute_outputs, enroll_nullifier_v12, enroll_nullifier_v13};
 pub use verify::host_verify;
-pub use witness::{build_witness, P7sOffsets, P7sPublicOutputs, P7sWitness};
+pub use witness::{
+    build_witness, extract_unzr_offset_in_tbs, p7s_inspect, P7sInspect, P7sOffsets,
+    P7sPublicOutputs, P7sWitness,
+};
 
 /// 473-byte declaration phrase enforced by vendor invariant 10. Mirror
 /// of `kDeclarationPhrase` in

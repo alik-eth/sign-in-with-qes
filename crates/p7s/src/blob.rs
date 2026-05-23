@@ -21,7 +21,7 @@
 
 use sha2::{Digest, Sha256};
 
-use crate::{outputs, P7sError, P7sWitness};
+use crate::{outputs, witness::extract_unzr_offset_in_tbs, P7sError, P7sWitness};
 
 // ── Frozen v16 blob ABI (mirror of longfellow `p7s_zk::layout`) ──────
 // Any change here MUST be matched in longfellow's `layout.rs` and the
@@ -76,6 +76,127 @@ pub const WITNESS_BLOB_LEN_PRIVACY: usize = WITNESS_BLOB_LEN;
 /// 32 nonce | 65 issuer_pk`. v16's [`PUBLIC_BLOB_LEN`] minus the
 /// 32-byte `enroll_nullifier`.
 pub const PUBLIC_BLOB_LEN_PRIVACY: usize = PUBLIC_BLOB_LEN - 32;
+
+// ── Adult (v18 / v19) blob ABI — 3b Proof of Adulthood ──────────────
+// The two adult variants layer a Proof of Adulthood invariant on their
+// respective bases:
+//   * v18 = v16 base + adulthood → public blob = v16 + 4 trailing
+//     `reference_date` (LE u32), witness blob = v16 + 4 trailing
+//     `unzr_offset_in_tbs` (LE u32).
+//   * v19 = v17 privacy base + adulthood → public blob = v17 + 4
+//     trailing `reference_date`, witness blob = v17 + 4 trailing
+//     `unzr_offset_in_tbs`.
+// Both witness blobs are 4916 bytes (v17 base is byte-identical to v16).
+
+/// Wire-format schema version of the **regular+adult** blobs (v18, 3b).
+const BLOB_SCHEMA_VERSION_ADULT: u32 = 18;
+
+/// Wire-format schema version of the **privacy+adult** blobs (v19, 3b).
+const BLOB_SCHEMA_VERSION_PRIVACY_ADULT: u32 = 19;
+
+/// Serialized adult witness-blob length — v16/v17 witness + trailing
+/// 4-byte `unzr_offset_in_tbs` u32 LE.
+pub const WITNESS_BLOB_LEN_ADULT: usize = WITNESS_BLOB_LEN + 4;
+
+/// Serialized privacy+adult witness-blob length — byte-identical to
+/// [`WITNESS_BLOB_LEN_ADULT`] (the witness body is v16-shaped for both).
+pub const WITNESS_BLOB_LEN_PRIVACY_ADULT: usize = WITNESS_BLOB_LEN_PRIVACY + 4;
+
+/// Serialized adult public-blob length: v16 (165 B) + trailing 4-byte
+/// `reference_date` LE u32 = 169 B.
+pub const PUBLIC_BLOB_LEN_ADULT: usize = PUBLIC_BLOB_LEN + 4;
+
+/// Serialized privacy+adult public-blob length: v17 privacy (133 B) +
+/// trailing 4-byte `reference_date` = 137 B.
+pub const PUBLIC_BLOB_LEN_PRIVACY_ADULT: usize = PUBLIC_BLOB_LEN_PRIVACY + 4;
+
+/// Serialize a parsed [`P7sWitness`] into the v18 **regular+adult**
+/// `(witness_blob, public_blob)` pair the Longfellow adult prover
+/// consumes (`longfellow::p7s_zk::adult::prove_adult`).
+///
+/// Identical to [`to_v16_blobs`] except:
+///   * schema version `18`;
+///   * the public blob carries a trailing `reference_date` u32 LE
+///     (`YYYYMMDD` integer, e.g. `2026-05-23` → `20260523`);
+///   * the witness blob carries a trailing `unzr_offset_in_tbs` u32 LE
+///     locating the UA UNZR OID DER inside `cert_tbs`. The offset is
+///     found via [`crate::witness::extract_unzr_offset_in_tbs`], which
+///     belt-and-suspenders the OID + post-OID header + ASCII DOB
+///     pinning the in-circuit adulthood module re-checks.
+///
+/// # Errors
+/// As [`to_v16_blobs`], plus [`P7sError::OffsetNotFound`] if the UA UNZR
+/// attribute is absent from the holder cert.
+pub fn to_v18_adult_blobs(
+    witness: &P7sWitness,
+    reference_date: u32,
+) -> Result<(Vec<u8>, Vec<u8>), P7sError> {
+    let (mut w, p) = to_v16_blobs(witness)?;
+
+    // Stamp schema 18 over the leading 4 bytes (v16 used 16).
+    w[..4].copy_from_slice(&BLOB_SCHEMA_VERSION_ADULT.to_le_bytes());
+
+    // Append the trailing `unzr_offset_in_tbs` u32 LE.
+    let unzr_off = extract_unzr_offset_in_tbs(witness)?;
+    w.extend_from_slice(&unzr_off.to_le_bytes());
+    if w.len() != WITNESS_BLOB_LEN_ADULT {
+        return Err(blob_err(format!(
+            "adult witness blob length {} != {WITNESS_BLOB_LEN_ADULT}",
+            w.len()
+        )));
+    }
+
+    // Public blob: same as v16 but schema 18 + trailing reference_date.
+    let mut p = p;
+    p[..4].copy_from_slice(&BLOB_SCHEMA_VERSION_ADULT.to_le_bytes());
+    p.extend_from_slice(&reference_date.to_le_bytes());
+    if p.len() != PUBLIC_BLOB_LEN_ADULT {
+        return Err(blob_err(format!(
+            "adult public blob length {} != {PUBLIC_BLOB_LEN_ADULT}",
+            p.len()
+        )));
+    }
+    Ok((w, p))
+}
+
+/// Serialize a parsed [`P7sWitness`] into the v19 **privacy+adult**
+/// `(witness_blob, public_blob)` pair the Longfellow privacy+adult
+/// prover consumes (`longfellow::p7s_zk::adult::prove_privacy_adult`).
+///
+/// Identical to [`to_v17_privacy_blobs`] except: schema version `19`;
+/// trailing `reference_date` u32 LE in the public blob; trailing
+/// `unzr_offset_in_tbs` u32 LE in the witness blob.
+///
+/// # Errors
+/// As [`to_v17_privacy_blobs`], plus [`P7sError::OffsetNotFound`] if
+/// the UA UNZR attribute is absent from the holder cert.
+pub fn to_v19_privacy_adult_blobs(
+    witness: &P7sWitness,
+    reference_date: u32,
+) -> Result<(Vec<u8>, Vec<u8>), P7sError> {
+    let (mut w, p) = to_v17_privacy_blobs(witness)?;
+
+    w[..4].copy_from_slice(&BLOB_SCHEMA_VERSION_PRIVACY_ADULT.to_le_bytes());
+    let unzr_off = extract_unzr_offset_in_tbs(witness)?;
+    w.extend_from_slice(&unzr_off.to_le_bytes());
+    if w.len() != WITNESS_BLOB_LEN_PRIVACY_ADULT {
+        return Err(blob_err(format!(
+            "privacy+adult witness blob length {} != {WITNESS_BLOB_LEN_PRIVACY_ADULT}",
+            w.len()
+        )));
+    }
+
+    let mut p = p;
+    p[..4].copy_from_slice(&BLOB_SCHEMA_VERSION_PRIVACY_ADULT.to_le_bytes());
+    p.extend_from_slice(&reference_date.to_le_bytes());
+    if p.len() != PUBLIC_BLOB_LEN_PRIVACY_ADULT {
+        return Err(blob_err(format!(
+            "privacy+adult public blob length {} != {PUBLIC_BLOB_LEN_PRIVACY_ADULT}",
+            p.len()
+        )));
+    }
+    Ok((w, p))
+}
 
 /// Serialize a parsed [`P7sWitness`] into the privacy `(witness_blob,
 /// public_blob)` pair the Longfellow p7s **privacy** prover consumes

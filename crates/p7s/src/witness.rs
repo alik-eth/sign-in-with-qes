@@ -146,3 +146,141 @@ pub fn build_witness(p7s_bytes: &[u8], context: &[u8]) -> Result<P7sWitness, P7s
         issuer_pk,
     })
 }
+
+// ── 3b — UA UNZR routing ─────────────────────────────────────────────
+//
+// The two adult variants (schemas 18 / 19) need the offset of the UA UNZR
+// OID DER within `cert_tbs` written into the adult witness blob's trailing
+// `unzr_offset_in_tbs` field. The host scans for it here; the in-circuit
+// adulthood module re-pins the OID + post-OID header + ASCII DOB at the
+// witnessed offset (see #66 step-5 contract).
+
+/// 14-byte DER encoding of the UA UNZR attribute OID
+/// `1.2.804.2.1.1.1.11.1.4.5.1`. The synthetic-fixture pin — see
+/// `crates/p7s/src/bin/gen_anchor_a_fixture.rs` for the
+/// "verify against real UA QES samples before production" caveat.
+pub const UA_UNZR_OID_DER: [u8; 14] = [
+    0x06, 0x0c, 0x2a, 0x86, 0x24, 0x02, 0x01, 0x01, 0x01, 0x0b, 0x01, 0x04, 0x05, 0x01,
+];
+
+/// 4-byte DER header following the UA UNZR OID inside the
+/// `subjectDirectoryAttributes` Attribute: `SET(0x31) len(0x10) +
+/// PrintableString(0x13) len(0x0E)`.
+pub const UA_UNZR_POST_OID_HEADER: [u8; 4] = [0x31, 0x10, 0x13, 0x0e];
+
+/// 14-byte ASCII UNZR value length (`YYYYMMDD-XXXXC`).
+pub const UA_UNZR_VALUE_LEN: usize = 14;
+
+/// Locate the **start of the 14-byte UA UNZR OID DER** within
+/// `cert_tbs`. Returns the offset relative to `cert_tbs_start` (i.e.
+/// the value the adult witness blob's trailing `unzr_offset_in_tbs`
+/// field carries).
+///
+/// Belt-and-suspenders validation mirrors the in-circuit pinning:
+///   * the OID bytes appear,
+///   * followed by the 4-byte `31 10 13 0E` SET + PrintableString
+///     header,
+///   * followed by 14 ASCII value bytes whose first 8 are decimal
+///     digits (the `YYYYMMDD` DOB).
+///
+/// # Errors
+/// [`P7sError::OffsetNotFound`] if any of the above is absent.
+pub fn extract_unzr_offset_in_tbs(witness: &P7sWitness) -> Result<u32, P7sError> {
+    let cert_tbs_start = witness.offsets.cert_tbs_start;
+    let cert_tbs_end = cert_tbs_start
+        .checked_add(witness.offsets.cert_tbs_len)
+        .ok_or(P7sError::OffsetNotFound(
+            "cert_tbs_start + cert_tbs_len overflows usize",
+        ))?;
+    let tbs = witness
+        .p7s_bytes
+        .get(cert_tbs_start..cert_tbs_end)
+        .ok_or(P7sError::OffsetNotFound(
+            "cert_tbs range out of p7s_bytes",
+        ))?;
+
+    // Scan for the OID DER. The OID is locally unique within a cert
+    // (synthetic test fixture's 7th test pins this), so the first match
+    // is the only match.
+    let window = UA_UNZR_OID_DER.len() + UA_UNZR_POST_OID_HEADER.len() + UA_UNZR_VALUE_LEN;
+    if tbs.len() < window {
+        return Err(P7sError::OffsetNotFound(
+            "cert_tbs too short to contain a UA UNZR attribute",
+        ));
+    }
+    for off in 0..=(tbs.len() - UA_UNZR_OID_DER.len()) {
+        if tbs[off..off + UA_UNZR_OID_DER.len()] != UA_UNZR_OID_DER {
+            continue;
+        }
+        // OID match — verify the post-OID header is the pinned shape.
+        let hdr_start = off + UA_UNZR_OID_DER.len();
+        if hdr_start + UA_UNZR_POST_OID_HEADER.len() + UA_UNZR_VALUE_LEN > tbs.len() {
+            return Err(P7sError::OffsetNotFound(
+                "UA UNZR OID at offset has no room for post-OID header + value",
+            ));
+        }
+        if tbs[hdr_start..hdr_start + UA_UNZR_POST_OID_HEADER.len()] != UA_UNZR_POST_OID_HEADER {
+            return Err(P7sError::OffsetNotFound(
+                "UA UNZR OID found, but post-OID header is not '31 10 13 0E'",
+            ));
+        }
+        // Validate the 8 ASCII DOB digits.
+        let dob_start = hdr_start + UA_UNZR_POST_OID_HEADER.len();
+        let dob = &tbs[dob_start..dob_start + 8];
+        if !dob.iter().all(|b| b.is_ascii_digit()) {
+            return Err(P7sError::OffsetNotFound(
+                "UA UNZR value first 8 bytes are not ASCII digits",
+            ));
+        }
+        return u32::try_from(off).map_err(|_| {
+            P7sError::OffsetNotFound("unzr_offset_in_tbs does not fit in u32")
+        });
+    }
+    Err(P7sError::OffsetNotFound(
+        "UA UNZR OID DER not present in cert_tbs",
+    ))
+}
+
+/// Lightweight inspection result — used by `apps/web`'s adulthood
+/// fail-fast pre-check (no proving). Reported by [`p7s_inspect`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct P7sInspect {
+    /// 2-char ISO-3166 country code extracted from the ETSI natural-
+    /// person `serialNumber` prefix (positions 3–4 of the value).
+    /// Always uppercase ASCII; empty if extraction fails.
+    pub country: String,
+    /// Whether the holder cert carries the UA UNZR attribute in
+    /// `subjectDirectoryAttributes` (with the pinned OID + DER shape).
+    pub has_unzr: bool,
+}
+
+/// Parse a p7s and report the holder cert's country code + UNZR
+/// presence — no context, no proving, no host-side ECDSA verify. Cheap
+/// pre-check for `apps/web`'s adulthood fail-fast branch (3b — Plan
+/// Task 7).
+///
+/// The `country` field is the 2-char ISO code at byte indices [3..5] of
+/// the natural-person `serialNumber` value (the ETSI EN 319 412-1
+/// `[A-Z]{5}-` prefix). The `has_unzr` flag is true iff
+/// [`extract_unzr_offset_in_tbs`] succeeds on the witness.
+///
+/// # Errors
+/// Returns the same errors as `build_witness` if the p7s itself is
+/// malformed. UNZR absence is a clean `has_unzr = false`, not an error.
+pub fn p7s_inspect(p7s_bytes: &[u8]) -> Result<P7sInspect, P7sError> {
+    // build_witness reads no context bytes during parsing — pass `&[]`.
+    let witness = build_witness(p7s_bytes, &[])?;
+    let sn_start = witness.offsets.subject_sn_start;
+    let sn_len = witness.offsets.subject_sn_len;
+    let country = if sn_len >= 5 {
+        let bytes = &witness.p7s_bytes[sn_start + 3..sn_start + 5];
+        match (bytes[0].is_ascii_uppercase(), bytes[1].is_ascii_uppercase()) {
+            (true, true) => String::from_utf8(bytes.to_vec()).unwrap_or_default(),
+            _ => String::new(),
+        }
+    } else {
+        String::new()
+    };
+    let has_unzr = extract_unzr_offset_in_tbs(&witness).is_ok();
+    Ok(P7sInspect { country, has_unzr })
+}

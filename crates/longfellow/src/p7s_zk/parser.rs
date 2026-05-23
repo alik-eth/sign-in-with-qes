@@ -57,6 +57,28 @@ const SIGNED_ATTRS_MD_PREFIX: [u8; SIGNED_ATTRS_MD_PREFIX_LEN] = [
     0x04, 0x20, // OCTET STRING hdr (l=32)
 ];
 
+/// 3b — Plan Task 3. 14-byte DER encoding of the UA UNZR attribute OID
+/// `1.2.804.2.1.1.1.11.1.4.5.1`. Asserted in-circuit by the adulthood
+/// module at `cert_tbs[unzr_offset_in_tbs..+14]`; mirrored here as a
+/// host-side belt-and-suspenders for the 3b adult variants (schemas
+/// 18 / 19). See `crates/p7s/src/bin/gen_anchor_a_fixture.rs` for the
+/// **synthetic-fixture pin** caveat: the real-world UNZR OID must be
+/// verified against a genuine UA QES sample before production.
+const UA_UNZR_OID_DER: [u8; 14] = [
+    0x06, 0x0c, 0x2a, 0x86, 0x24, 0x02, 0x01, 0x01, 0x01, 0x0b, 0x01, 0x04, 0x05, 0x01,
+];
+
+/// 4-byte DER header that immediately follows the UA UNZR OID inside the
+/// `subjectDirectoryAttributes` Attribute:
+///   * `0x31 0x10` — SET (16 bytes content),
+///   * `0x13 0x0E` — PrintableString (14 bytes value).
+/// The 14 bytes after this header are the ASCII UNZR; the first 8 are
+/// the holder's `YYYYMMDD` DOB.
+const UA_UNZR_POST_OID_HEADER: [u8; 4] = [0x31, 0x10, 0x13, 0x0e];
+
+/// 14-byte ASCII UNZR value length (`YYYYMMDD-XXXXC`).
+const UA_UNZR_VALUE_LEN: usize = 14;
+
 /// Cursor-based reader over a byte slice. Tracks position; bounds
 /// checks return `anyhow!`-typed errors so the caller surfaces a
 /// `P7S_INVALID_INPUT`-equivalent classification.
@@ -363,6 +385,53 @@ pub(crate) fn parse_witness_blob_with_version(
     // v16 (remove the passkey): no trailing `holder_seed` — the
     // passkey-derived secret was removed from the witness blob.
 
+    // 3b — Plan Task 3. The two adult variants (schemas 18 / 19) carry a
+    // trailing `unzr_offset_in_tbs` u32 LE locating the UA UNZR OID DER
+    // inside `cert_tbs`. Host-side belt-and-suspenders mirror of the
+    // in-circuit pinning the adulthood module performs at that offset:
+    // 14-byte OID + 4-byte SET + PrintableString header + 8 ASCII DOB
+    // digits. v16 / v17 carry no such field — they end at the subject
+    // offsets above.
+    let unzr_offset_in_tbs = if expected_version == BLOB_SCHEMA_VERSION_ADULT
+        || expected_version == BLOB_SCHEMA_VERSION_PRIVACY_ADULT
+    {
+        let off = r.read_u32_le().context("witness: unzr_offset_in_tbs")?;
+        let off_usize = off as usize;
+        let value_end = off_usize
+            .checked_add(UA_UNZR_OID_DER.len() + UA_UNZR_POST_OID_HEADER.len() + UA_UNZR_VALUE_LEN)
+            .ok_or_else(|| anyhow!("witness: unzr_offset_in_tbs + window overflows usize"))?;
+        if value_end > cert_tbs_len as usize {
+            return Err(anyhow!(
+                "witness: unzr_offset_in_tbs + 14 (OID) + 4 (hdr) + 14 (value) = {} exceeds cert_tbs_len {}",
+                value_end,
+                cert_tbs_len
+            ));
+        }
+        if cert_tbs[off_usize..off_usize + UA_UNZR_OID_DER.len()] != UA_UNZR_OID_DER {
+            return Err(anyhow!(
+                "witness: UA UNZR OID DER mismatch at unzr_offset_in_tbs"
+            ));
+        }
+        let hdr_start = off_usize + UA_UNZR_OID_DER.len();
+        if cert_tbs[hdr_start..hdr_start + UA_UNZR_POST_OID_HEADER.len()]
+            != UA_UNZR_POST_OID_HEADER
+        {
+            return Err(anyhow!(
+                "witness: SET + PrintableString header mismatch after UA UNZR OID"
+            ));
+        }
+        let dob_start = hdr_start + UA_UNZR_POST_OID_HEADER.len();
+        let dob = &cert_tbs[dob_start..dob_start + 8];
+        if !dob.iter().all(|b| b.is_ascii_digit()) {
+            return Err(anyhow!(
+                "witness: UNZR DOB prefix is not 8 ASCII digits"
+            ));
+        }
+        Some(off)
+    } else {
+        None
+    };
+
     if r.remaining() != 0 {
         return Err(anyhow!(
             "witness: {} trailing bytes after parse",
@@ -392,6 +461,7 @@ pub(crate) fn parse_witness_blob_with_version(
         content_sig_s,
         subject_sn_offset_in_tbs,
         subject_dn_start_offset_in_tbs,
+        unzr_offset_in_tbs,
     })
 }
 

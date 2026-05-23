@@ -437,6 +437,7 @@ mod prove_impl {
             &wit,
             &ap,
             /*derive_enroll_nullifier=*/ false,
+            /*unzr_offset_in_tbs=*/ None, // v17: no UNZR routing.
         );
 
         if w_hash.len() != prover.hash_circuit.num_inputs() {
