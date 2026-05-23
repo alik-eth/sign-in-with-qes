@@ -23,8 +23,14 @@ path = "src/main.rs"
 # essential when a circuit change and its matching Rust schema
 # migration land in separate steps and `longfellow` is transiently
 # broken. `--verify` then requires this feature.
+#
+# 3b: the adult variants additionally pull in `p7s` for the runtime
+# witness-build path (`p7s::build_witness` + `to_v18_adult_blobs` /
+# `to_v19_privacy_adult_blobs`) — adult goldens aren't committed
+# (per #67's runtime-build pattern in `p7s_adult_blob_kat.rs`), so
+# the smoke gate builds them in-process from the UA UNZR fixtures.
 default = ["smoke-test"]
-smoke-test = ["dep:longfellow"]
+smoke-test = ["dep:longfellow", "dep:p7s"]
 
 [dependencies]
 anyhow = "1"
@@ -35,6 +41,11 @@ zstd = "0.13"
 # Pulled in only for the post-regeneration reload + prove/verify smoke
 # test (default features = prover + verifier + std).
 longfellow = { path = "../longfellow", optional = true }
+# Pulled in only for the adult-variant smoke paths (3b — #68): the
+# adult witness blob is built at runtime from the UA UNZR p7s fixtures
+# (no committed adult goldens), so the smoke gate needs the host's
+# `build_witness` + `to_v1{8,9}_*_blobs` serializers.
+p7s = { path = "../p7s", optional = true }
 
 [build-dependencies]
 cmake = "0.1"

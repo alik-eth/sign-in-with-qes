@@ -388,6 +388,7 @@ dependencies = [
  "anyhow",
  "cmake",
  "longfellow",
+ "p7s",
  "zstd",
 ]
 

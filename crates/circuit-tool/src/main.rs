@@ -29,31 +29,76 @@ use anyhow::{Context, Result, anyhow};
 /// so this only affects on-disk size.
 const ZSTD_LEVEL: i32 = 19;
 
-/// Path of the committed v16 circuit asset, relative to this crate.
-fn committed_asset_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../longfellow/circuits/p7s_circuit.bin.zst")
+/// The four p7s circuit variants `circuit-tool` knows how to dump.
+///
+/// `(mode, adulthood)` selector — `mode` is `Regular` or `Privacy` (the
+/// 3a verification mode), `adulthood` is on or off (the 3b Proof of
+/// Adulthood layer). Each variant has its own committed asset, FFI
+/// dump entry, and smoke path; all four share the v16 sig-circuit
+/// layout (Fp256Base, npub 1155).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Variant {
+    /// v16 — schema 16, the base regular circuit.
+    Regular,
+    /// 3a — schema 17, no `enroll_nullifier` public output.
+    Privacy,
+    /// 3b — schema 18, v16 + adulthood invariant + `reference_date`.
+    RegularAdult,
+    /// 3b — schema 19, 3a privacy + adulthood invariant + `reference_date`.
+    PrivacyAdult,
 }
 
-/// Path of the committed 3a privacy circuit asset, relative to this
-/// crate. Selected by `--privacy`.
-fn privacy_committed_asset_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../longfellow/circuits/p7s_circuit_privacy.bin.zst")
-}
+impl Variant {
+    /// Map the orthogonal `(--privacy, --adult)` flag pair to the
+    /// concrete variant.
+    fn from_flags(privacy: bool, adult: bool) -> Self {
+        match (privacy, adult) {
+            (false, false) => Variant::Regular,
+            (true, false) => Variant::Privacy,
+            (false, true) => Variant::RegularAdult,
+            (true, true) => Variant::PrivacyAdult,
+        }
+    }
 
-/// Path of the committed 3b regular+adult circuit asset, relative to
-/// this crate. Selected by `--adult`.
-fn adult_committed_asset_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../longfellow/circuits/p7s_circuit_adult.bin.zst")
-}
+    /// Human-readable label for log lines (`circuit-tool: invoking … {variant}`).
+    fn label(self) -> &'static str {
+        match self {
+            Variant::Regular => "regular (v16)",
+            Variant::Privacy => "privacy (3a, v17)",
+            Variant::RegularAdult => "regular+adult (3b, v18)",
+            Variant::PrivacyAdult => "privacy+adult (3b, v19)",
+        }
+    }
 
-/// Path of the committed 3b privacy+adult circuit asset, relative to
-/// this crate. Selected by `--privacy --adult`.
-fn privacy_adult_committed_asset_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../longfellow/circuits/p7s_circuit_privacy_adult.bin.zst")
+    /// Name of the extern-"C" dump entry that backs this variant.
+    /// Used purely for log messages — the actual dispatch routes
+    /// through [`dump::dump_raw_circuit`] etc.
+    fn dump_entry(self) -> &'static str {
+        match self {
+            Variant::Regular => "p7s_dump_circuits",
+            Variant::Privacy => "p7s_dump_privacy_circuits",
+            Variant::RegularAdult => "p7s_dump_adult_circuits",
+            Variant::PrivacyAdult => "p7s_dump_privacy_adult_circuits",
+        }
+    }
+
+    /// Asset file name (under `crates/longfellow/circuits/`) that
+    /// `--in-place` targets for this variant.
+    fn asset_file_name(self) -> &'static str {
+        match self {
+            Variant::Regular => "p7s_circuit.bin.zst",
+            Variant::Privacy => "p7s_circuit_privacy.bin.zst",
+            Variant::RegularAdult => "p7s_circuit_adult.bin.zst",
+            Variant::PrivacyAdult => "p7s_circuit_privacy_adult.bin.zst",
+        }
+    }
+
+    /// Absolute path of the committed asset for this variant.
+    fn committed_asset_path(self) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../longfellow/circuits/")
+            .join(self.asset_file_name())
+    }
 }
 
 fn print_usage() {
@@ -93,12 +138,9 @@ enum Output {
 struct Args {
     output: Output,
     verify: bool,
-    /// Regenerate the 3a privacy circuit variant (or, with `adult`, the
-    /// 3b privacy+adult variant) instead of the v16 one.
-    privacy: bool,
-    /// Regenerate the 3b adulthood variant — `regular+adult` on its own,
-    /// or `privacy+adult` combined with `privacy`.
-    adult: bool,
+    /// The `(mode, adulthood)` variant selected by the orthogonal
+    /// `--privacy` / `--adult` flags.
+    variant: Variant,
 }
 
 /// Parse argv. `Ok(None)` means "usage was requested, exit cleanly".
@@ -140,8 +182,7 @@ fn parse_args() -> Result<Option<Args>> {
     Ok(Some(Args {
         output,
         verify,
-        privacy,
-        adult,
+        variant: Variant::from_flags(privacy, adult),
     }))
 }
 
@@ -217,33 +258,23 @@ fn run() -> Result<()> {
             return Ok(());
         }
     };
-    let committed = match (args.privacy, args.adult) {
-        (false, false) => committed_asset_path(),
-        (true, false) => privacy_committed_asset_path(),
-        (false, true) => adult_committed_asset_path(),
-        (true, true) => privacy_adult_committed_asset_path(),
-    };
+    let committed = args.variant.committed_asset_path();
     let dest = match &args.output {
         Output::File(p) => p.clone(),
         Output::InPlace => committed.clone(),
     };
 
-    let (entry, raw) = match (args.privacy, args.adult) {
-        (false, false) => ("p7s_dump_circuits", dump::dump_raw_circuit()),
-        (true, false) => (
-            "p7s_dump_privacy_circuits",
-            dump::dump_raw_privacy_circuit(),
-        ),
-        (false, true) => (
-            "p7s_dump_adult_circuits",
-            dump::dump_raw_adult_circuit(),
-        ),
-        (true, true) => (
-            "p7s_dump_privacy_adult_circuits",
-            dump::dump_raw_privacy_adult_circuit(),
-        ),
+    let entry = args.variant.dump_entry();
+    let raw = match args.variant {
+        Variant::Regular => dump::dump_raw_circuit(),
+        Variant::Privacy => dump::dump_raw_privacy_circuit(),
+        Variant::RegularAdult => dump::dump_raw_adult_circuit(),
+        Variant::PrivacyAdult => dump::dump_raw_privacy_adult_circuit(),
     };
-    eprintln!("circuit-tool: invoking C++ {entry} ...");
+    eprintln!(
+        "circuit-tool: invoking C++ {entry} ({}) ...",
+        args.variant.label()
+    );
     let raw = raw.context("dump circuit via FFI")?;
     eprintln!(
         "circuit-tool: raw circuit = {} bytes (hash circuit + sig circuit)",
@@ -262,21 +293,15 @@ fn run() -> Result<()> {
                 "circuit-tool: running reload + prove/verify smoke test \
                  (slow — full ECDSA proving) ..."
             );
-            match (args.privacy, args.adult) {
-                (false, false) => smoke::smoke_test(&raw)
-                    .context("smoke test on regenerated circuit")?,
-                (true, false) => smoke::privacy_smoke_test(&raw)
+            match args.variant {
+                Variant::Regular => smoke::smoke_test(&raw)
+                    .context("smoke test on regenerated regular circuit")?,
+                Variant::Privacy => smoke::privacy_smoke_test(&raw)
                     .context("privacy smoke test on regenerated circuit")?,
-                // The adult smoke paths land in 3b Task 4 (#68) once the
-                // adult Rust host (#67) provides `prove_adult_with_circuit`
-                // / `prove_privacy_adult_with_circuit`. Until then,
-                // regenerating an adult asset must pass `--no-verify`.
-                (_, true) => {
-                    return Err(anyhow!(
-                        "--verify on adult variants requires the 3b Task 4 (#68) \
-                         smoke gate; pass --no-verify for now"
-                    ));
-                }
+                Variant::RegularAdult => smoke::adult_smoke_test(&raw)
+                    .context("adult smoke test on regenerated regular+adult circuit")?,
+                Variant::PrivacyAdult => smoke::privacy_adult_smoke_test(&raw)
+                    .context("privacy+adult smoke test on regenerated circuit")?,
             }
             eprintln!("circuit-tool: smoke test PASSED (reload + prove + verify).");
         }
