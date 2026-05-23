@@ -32,6 +32,12 @@ export interface Client {
   confidential: boolean;
   /** Verification mode — `regular` or `privacy`. */
   mode: ClientMode;
+  /**
+   * Proof-of-Adulthood gate (3b) — when `true`, the client only accepts
+   * proofs that additionally attest the user is at least 18 years old.
+   * Fixed at creation, immutable thereafter.
+   */
+  require_adulthood: boolean;
 }
 
 /** A pending client in the cross-operator admin queue (`GET /api/admin/pending`). */
@@ -44,6 +50,8 @@ export interface PendingClient {
   status: 'pending';
   /** Verification mode — `regular` or `privacy` — reviewed with the client. */
   mode: ClientMode;
+  /** Proof-of-Adulthood gate (3b) — reviewed with the client. */
+  require_adulthood: boolean;
 }
 
 /** Result of creating a client — `client_secret` is present (once) for confidential clients. */
@@ -59,6 +67,12 @@ export interface CreateClientInput {
   confidential: boolean;
   /** Verification mode — set once here, immutable after creation. */
   mode: ClientMode;
+  /**
+   * Proof-of-Adulthood gate (3b) — when `true`, the client requires an
+   * `age_over_18` attestation alongside the QES proof. Set once here,
+   * immutable after creation.
+   */
+  require_adulthood: boolean;
 }
 
 /** Fields accepted by `PATCH /api/clients/:id` — each independently optional. */

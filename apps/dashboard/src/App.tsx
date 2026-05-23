@@ -56,6 +56,20 @@ function ModeTag({ mode }: { mode: ClientMode }) {
   return <span className={`mode-tag mode-tag--${mode}`}>{mode}</span>;
 }
 
+/**
+ * The client's Proof-of-Adulthood gate (3b) as a small tag — `required`
+ * when the client demands an `age_over_18` attestation alongside the QES
+ * proof, `not required` otherwise. Always shown so admins reviewing a
+ * pending client see the gate at a glance.
+ */
+function AdulthoodTag({ required }: { required: boolean }) {
+  return (
+    <span className={`adulthood-tag adulthood-tag--${required ? 'on' : 'off'}`}>
+      {required ? '18+ required' : 'not required'}
+    </span>
+  );
+}
+
 /** A one-time secret reveal — the secret is shown once and never refetchable. */
 function SecretReveal({ label, secret }: { label: string; secret: string }) {
   return (
@@ -158,6 +172,7 @@ function CreateClientForm({ onCreated }: { onCreated: () => void }) {
   const [urisText, setUrisText] = useState('');
   const [confidential, setConfidential] = useState(false);
   const [mode, setMode] = useState<ClientMode>('regular');
+  const [requireAdulthood, setRequireAdulthood] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [created, setCreated] = useState<CreatedClient | null>(null);
@@ -177,12 +192,14 @@ function CreateClientForm({ onCreated }: { onCreated: () => void }) {
         redirect_uris,
         confidential,
         mode,
+        require_adulthood: requireAdulthood,
       });
       setCreated(result);
       setName('');
       setUrisText('');
       setConfidential(false);
       setMode('regular');
+      setRequireAdulthood(false);
       onCreated();
     } catch (err) {
       setError(String((err as Error)?.message ?? err));
@@ -273,6 +290,18 @@ function CreateClientForm({ onCreated }: { onCreated: () => void }) {
             Set once at creation — a client's mode cannot be changed later.
           </span>
         </fieldset>
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={requireAdulthood}
+            onChange={(e) => setRequireAdulthood(e.target.checked)}
+          />
+          <span>
+            Require Proof of Adulthood — the user must additionally prove they
+            are 18+; supported countries: Ukraine. Set once at creation,
+            immutable afterwards.
+          </span>
+        </label>
         <label className="check">
           <input
             type="checkbox"
@@ -432,6 +461,12 @@ function ClientCard({ client, onChanged }: { client: Client; onChanged: () => vo
           </dd>
         </div>
         <div className="meta-row">
+          <dt>Adulthood</dt>
+          <dd>
+            <AdulthoodTag required={client.require_adulthood} />
+          </dd>
+        </div>
+        <div className="meta-row">
           <dt>Redirect URIs</dt>
           <dd>
             <ul className="uri-list">
@@ -536,6 +571,12 @@ function PendingCard({
           <dt>Mode</dt>
           <dd>
             <ModeTag mode={client.mode} />
+          </dd>
+        </div>
+        <div className="meta-row">
+          <dt>Adulthood</dt>
+          <dd>
+            <AdulthoodTag required={client.require_adulthood} />
           </dd>
         </div>
         <div className="meta-row">
