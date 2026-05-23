@@ -42,22 +42,40 @@ fn privacy_committed_asset_path() -> PathBuf {
         .join("../longfellow/circuits/p7s_circuit_privacy.bin.zst")
 }
 
+/// Path of the committed 3b regular+adult circuit asset, relative to
+/// this crate. Selected by `--adult`.
+fn adult_committed_asset_path() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../longfellow/circuits/p7s_circuit_adult.bin.zst")
+}
+
+/// Path of the committed 3b privacy+adult circuit asset, relative to
+/// this crate. Selected by `--privacy --adult`.
+fn privacy_adult_committed_asset_path() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../longfellow/circuits/p7s_circuit_privacy_adult.bin.zst")
+}
+
 fn print_usage() {
     eprintln!(
         "circuit-tool — regenerate the p7s ZK circuit asset\n\
          \n\
          USAGE:\n    \
-             cargo run -p circuit-tool -- (--out <FILE> | --in-place) [--privacy] [--no-verify]\n\
+             cargo run -p circuit-tool -- (--out <FILE> | --in-place)\n                                          \
+             [--privacy] [--adult] [--no-verify]\n\
          \n\
          OPTIONS:\n    \
              --out <FILE>   Write the regenerated .bin.zst to FILE.\n    \
-             --in-place     Overwrite the committed asset\n                   \
-             (crates/longfellow/circuits/p7s_circuit.bin.zst, or the\n                   \
-             privacy asset with --privacy).\n    \
+             --in-place     Overwrite the committed asset for the selected\n                   \
+             variant (v16 / privacy / adult / privacy+adult).\n    \
              --privacy      Regenerate the 3a PRIVACY circuit variant\n                   \
-             (schema 17) instead of the v16 circuit; --in-place then\n                   \
-             targets p7s_circuit_privacy.bin.zst. The smoke test runs\n                   \
-             the privacy reload + prove + verify path.\n    \
+             (schema 17). With --adult, selects the 3b PRIVACY+ADULT\n                   \
+             variant (schema 19). The smoke test runs the matching\n                   \
+             prove + verify path.\n    \
+             --adult        Regenerate the 3b REGULAR+ADULT circuit\n                   \
+             variant (schema 18). With --privacy, selects the 3b\n                   \
+             PRIVACY+ADULT variant (schema 19). The smoke test for\n                   \
+             adult variants requires the Task 3 adult Rust host.\n    \
              --verify       Run the reload + prove/verify smoke test\n                   \
              (default on; requires the `smoke-test` feature).\n    \
              --no-verify    Skip the smoke test (faster, but the\n                   \
@@ -75,8 +93,12 @@ enum Output {
 struct Args {
     output: Output,
     verify: bool,
-    /// Regenerate the 3a privacy circuit variant instead of the v16 one.
+    /// Regenerate the 3a privacy circuit variant (or, with `adult`, the
+    /// 3b privacy+adult variant) instead of the v16 one.
     privacy: bool,
+    /// Regenerate the 3b adulthood variant — `regular+adult` on its own,
+    /// or `privacy+adult` combined with `privacy`.
+    adult: bool,
 }
 
 /// Parse argv. `Ok(None)` means "usage was requested, exit cleanly".
@@ -86,12 +108,14 @@ fn parse_args() -> Result<Option<Args>> {
     // Default: verify on iff the smoke-test feature is compiled in.
     let mut verify = cfg!(feature = "smoke-test");
     let mut privacy = false;
+    let mut adult = false;
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "--help" | "-h" => return Ok(None),
             "--in-place" => in_place = true,
             "--privacy" => privacy = true,
+            "--adult" => adult = true,
             "--verify" => verify = true,
             "--no-verify" => verify = false,
             "--out" => {
@@ -117,6 +141,7 @@ fn parse_args() -> Result<Option<Args>> {
         output,
         verify,
         privacy,
+        adult,
     }))
 }
 
@@ -192,23 +217,31 @@ fn run() -> Result<()> {
             return Ok(());
         }
     };
-    let committed = if args.privacy {
-        privacy_committed_asset_path()
-    } else {
-        committed_asset_path()
+    let committed = match (args.privacy, args.adult) {
+        (false, false) => committed_asset_path(),
+        (true, false) => privacy_committed_asset_path(),
+        (false, true) => adult_committed_asset_path(),
+        (true, true) => privacy_adult_committed_asset_path(),
     };
     let dest = match &args.output {
         Output::File(p) => p.clone(),
         Output::InPlace => committed.clone(),
     };
 
-    let (entry, raw) = if args.privacy {
-        (
+    let (entry, raw) = match (args.privacy, args.adult) {
+        (false, false) => ("p7s_dump_circuits", dump::dump_raw_circuit()),
+        (true, false) => (
             "p7s_dump_privacy_circuits",
             dump::dump_raw_privacy_circuit(),
-        )
-    } else {
-        ("p7s_dump_circuits", dump::dump_raw_circuit())
+        ),
+        (false, true) => (
+            "p7s_dump_adult_circuits",
+            dump::dump_raw_adult_circuit(),
+        ),
+        (true, true) => (
+            "p7s_dump_privacy_adult_circuits",
+            dump::dump_raw_privacy_adult_circuit(),
+        ),
     };
     eprintln!("circuit-tool: invoking C++ {entry} ...");
     let raw = raw.context("dump circuit via FFI")?;
@@ -229,11 +262,21 @@ fn run() -> Result<()> {
                 "circuit-tool: running reload + prove/verify smoke test \
                  (slow — full ECDSA proving) ..."
             );
-            if args.privacy {
-                smoke::privacy_smoke_test(&raw)
-                    .context("privacy smoke test on regenerated circuit")?;
-            } else {
-                smoke::smoke_test(&raw).context("smoke test on regenerated circuit")?;
+            match (args.privacy, args.adult) {
+                (false, false) => smoke::smoke_test(&raw)
+                    .context("smoke test on regenerated circuit")?,
+                (true, false) => smoke::privacy_smoke_test(&raw)
+                    .context("privacy smoke test on regenerated circuit")?,
+                // The adult smoke paths land in 3b Task 4 (#68) once the
+                // adult Rust host (#67) provides `prove_adult_with_circuit`
+                // / `prove_privacy_adult_with_circuit`. Until then,
+                // regenerating an adult asset must pass `--no-verify`.
+                (_, true) => {
+                    return Err(anyhow!(
+                        "--verify on adult variants requires the 3b Task 4 (#68) \
+                         smoke gate; pass --no-verify for now"
+                    ));
+                }
             }
             eprintln!("circuit-tool: smoke test PASSED (reload + prove + verify).");
         }
