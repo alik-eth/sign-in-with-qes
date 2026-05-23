@@ -76,10 +76,22 @@ namespace adulthood {
 // ============================== Constants ==================================
 
 // UA UNZR attribute OID DER (14 bytes — full `06 LL ...` TLV).
-// Pinned by prover-dev's 3b Task 1 (#65) contract: synthetic slot under
-// the Ukrainian-state attribute arc `1.2.804.2.1.1.1.11.1.4.*` at
-// `.5.1`. No clash with real UA PKI OIDs; matched in the fixture
-// generator under `crates/p7s/fixtures/`.
+// Pinned by prover-dev's 3b Task 1 (#65) contract under the Ukrainian-
+// state attribute arc `1.2.804.2.1.1.1.11.1.4.*` at `.5.1`. Mirrored in
+// the synthetic-fixture generator `crates/p7s/src/bin/gen_anchor_a_
+// fixture.rs` (`OID_UA_UNZR`) — these two pins MUST stay in lockstep.
+//
+// **SYNTHETIC-FIXTURE PIN — verify against real UA QES samples before
+// production.** The 2014 UA cert-format law (z0603-14) defines only
+// `…4.1.1` (RNOKPP/passport) and `…4.2.1` (EDRPOU) in this arc; the
+// UNZR attribute was added by a post-2014 amendment that isn't
+// authoritatively surfaced in public docs. `.5.1` is internally
+// consistent between the fixture and this circuit (the only thing 3b
+// needs to land), but the real-world UNZR attribute OID MUST be
+// verified against a genuine Ukrainian QES sample before this code
+// path is enabled in production — and the pin updated **here AND in
+// the fixture generator** if it differs. See plan
+// `docs/superpowers/plans/2026-05-23-3b-proof-of-adulthood.md`.
 constexpr size_t kUnzrOidDerLen = 14;
 constexpr uint8_t kUnzrOidDer[kUnzrOidDerLen] = {
     0x06, 0x0C,                                     // OID tag, length 12
