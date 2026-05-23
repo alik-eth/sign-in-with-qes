@@ -247,12 +247,25 @@ pub const DEV_RP_PRIVACY_CLIENT_ID: &str = "siwq-dev-rp-privacy";
 /// The privacy-mode dev RP's human-readable name.
 pub const DEV_RP_PRIVACY_CLIENT_NAME: &str = "SIWQ Dev RP (Privacy)";
 
+/// `client_id` of the **privacy + adulthood** dev RP — the 3b counterpart,
+/// seeded alongside the regular and privacy dev RPs so a browser e2e can
+/// drive a Proof-of-Adulthood `/authorize` login. Privacy + adult is the
+/// cleanest test surface: privacy mode never persists a `consents` row, so
+/// the new RP doesn't cross-talk with the existing returning-user state,
+/// and the ID token carries both `acr = eidas-qes-personhood` and
+/// `age_over_18 = true` — the joint 3a+3b assertion.
+pub const DEV_RP_ADULT_CLIENT_ID: &str = "siwq-dev-rp-adult";
+
+/// The privacy + adulthood dev RP's human-readable name.
+pub const DEV_RP_ADULT_CLIENT_NAME: &str = "SIWQ Dev RP (Privacy + Adult)";
+
 /// Idempotently seed the `SIWQ_DEV` test relying parties.
 ///
-/// Registers two public (PKCE-only) clients — `client_secret` is `NULL` —
-/// both `approved`: the regular-mode [`DEV_RP_CLIENT_ID`] (so the 2a/2b
-/// browser e2e keeps working once 2b's client-status gating is in place) and
-/// the privacy-mode [`DEV_RP_PRIVACY_CLIENT_ID`] (3a). `ON CONFLICT DO
+/// Registers three public (PKCE-only) clients — `client_secret` is `NULL` —
+/// all `approved`: the regular-mode [`DEV_RP_CLIENT_ID`] (so the 2a/2b
+/// browser e2e keeps working once 2b's client-status gating is in place),
+/// the privacy-mode [`DEV_RP_PRIVACY_CLIENT_ID`] (3a), and the
+/// privacy+adulthood [`DEV_RP_ADULT_CLIENT_ID`] (3b). `ON CONFLICT DO
 /// NOTHING` makes it safe to run on every dev-mode startup. Strictly
 /// dev-mode only: the caller ([`crate::run`]) gates it on
 /// [`crate::config::Config::dev_mode`], and the server already refuses a
@@ -261,27 +274,41 @@ pub async fn seed_dev_relying_party(db: &SqlitePool) -> Result<(), ApiError> {
     let redirect_uris_json = serde_json::to_string(&[DEV_RP_REDIRECT_URI])
         .map_err(|e| ApiError::Internal(format!("cannot serialize redirect_uris: {e}")))?;
 
-    // Both dev RPs are public, `approved`, and share the `/dev-rp/callback`
-    // stub; they differ only in verification mode.
-    for (client_id, client_name, mode) in [
-        (DEV_RP_CLIENT_ID, DEV_RP_CLIENT_NAME, ClientMode::Regular),
+    // All three dev RPs are public, `approved`, and share the
+    // `/dev-rp/callback` stub; they differ only in verification mode and
+    // (3b) the Proof-of-Adulthood toggle.
+    for (client_id, client_name, mode, require_adulthood) in [
+        (
+            DEV_RP_CLIENT_ID,
+            DEV_RP_CLIENT_NAME,
+            ClientMode::Regular,
+            false,
+        ),
         (
             DEV_RP_PRIVACY_CLIENT_ID,
             DEV_RP_PRIVACY_CLIENT_NAME,
             ClientMode::Privacy,
+            false,
+        ),
+        (
+            DEV_RP_ADULT_CLIENT_ID,
+            DEV_RP_ADULT_CLIENT_NAME,
+            ClientMode::Privacy,
+            true,
         ),
     ] {
         sqlx::query(
             "INSERT INTO relying_parties
                 (client_id, client_name, redirect_uris, client_secret, created_at,
-                 status, operator_email, mode)
-             VALUES (?, ?, ?, NULL, datetime('now'), 'approved', 'dev@siwq.local', ?)
+                 status, operator_email, mode, require_adulthood)
+             VALUES (?, ?, ?, NULL, datetime('now'), 'approved', 'dev@siwq.local', ?, ?)
              ON CONFLICT(client_id) DO NOTHING",
         )
         .bind(client_id)
         .bind(client_name)
         .bind(&redirect_uris_json)
         .bind(mode.as_str())
+        .bind(require_adulthood)
         .execute(db)
         .await?;
     }
@@ -418,6 +445,35 @@ mod tests {
             "the privacy dev RP is a public PKCE client — no secret"
         );
         assert!(privacy.allows_redirect(DEV_RP_REDIRECT_URI));
+        assert!(
+            !privacy.requires_adulthood(),
+            "the privacy dev RP does not require adulthood"
+        );
+
+        // 3b: the privacy + adulthood dev RP is seeded alongside the others.
+        let adult = get_client(&db, DEV_RP_ADULT_CLIENT_ID)
+            .await
+            .unwrap()
+            .expect("the adulthood dev RP is registered");
+        assert_eq!(adult.client_name, DEV_RP_ADULT_CLIENT_NAME);
+        assert_eq!(
+            adult.mode,
+            ClientMode::Privacy,
+            "the adulthood dev RP is privacy-mode"
+        );
+        assert!(
+            adult.requires_adulthood(),
+            "the adulthood dev RP requires Proof of Adulthood"
+        );
+        assert!(
+            adult.is_approved(),
+            "the adulthood dev RP is seeded approved"
+        );
+        assert_eq!(
+            adult.client_secret, None,
+            "the adulthood dev RP is a public PKCE client — no secret"
+        );
+        assert!(adult.allows_redirect(DEV_RP_REDIRECT_URI));
 
         drop(db);
         let _ = std::fs::remove_file(&path);

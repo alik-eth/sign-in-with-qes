@@ -4,26 +4,30 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /**
- * 2a/2b/3a browser e2e: the full OIDC `/authorize` flow — regular and privacy
- * modes, including consent.
+ * 2a/2b/3a/3b browser e2e: the full OIDC `/authorize` flow — regular, privacy,
+ * and privacy + Proof-of-Adulthood modes, including consent.
  *
  * Drives a real browser end to end against the IdP-served `apps/web` bundle:
  *
  *   GET /authorize?client_id=… → siwq-api serves the apps/web bundle →
  *   the app reads the #siwq-oidc-context island, renders "Sign in to ‹RP›" →
- *   prove (Web Worker — v16 for regular, schema-17 for privacy) →
+ *   [3b: GET /auth/challenge pins `reference_date`; apps/web runs the
+ *    fail-fast `p7s_inspect` country/UNZR pre-check] →
+ *   prove (Web Worker — v16 / v17 / v18 / v19 by (mode, require_adulthood)) →
  *   POST /authorize/verify → [consent screen → POST /authorize/consent] →
  *   200 { redirect_to } → window.location.assign → the browser lands at the
  *   RP's redirect_uri with a `code`.
  *
- * This is the browser-level coverage an api test (`oidc_flow.rs`) cannot give:
- * the served-bundle wiring, the `#siwq-oidc-context` island contract (incl. the
- * 3a `mode` field), COOP/COEP isolation, the fetch-`200 {redirect_to}`-then-
- * navigate mechanism (the class of the Gap-2 fetch/302 bug), the 2b consent
- * screen, and the 3a privacy-mode prover branch.
+ * This is the browser-level coverage an api test (`oidc_flow.rs` /
+ * `adulthood_flow.rs`) cannot give: the served-bundle wiring, the
+ * `#siwq-oidc-context` island contract (incl. the 3a `mode` field + the 3b
+ * `require_adulthood` / `reference_date` fields), COOP/COEP isolation, the
+ * fetch-`200 {redirect_to}`-then-navigate mechanism (the class of the Gap-2
+ * fetch/302 bug), the 2b consent screen, the 3a privacy-mode prover branch,
+ * the 3b 4-way prover dispatch, and the 3b `/token` `age_over_18` claim.
  *
- * Tasks #45 (the `/authorize` flow) + #56 (consent) + #64 (privacy mode).
- * Run command + env: see `e2e/README.md`.
+ * Tasks #45 (the `/authorize` flow) + #56 (consent) + #64 (privacy mode)
+ * + #73 (Proof of Adulthood). Run command + env: see `e2e/README.md`.
  */
 
 /* ── dev relying party — auto-seeded by siwq-api under SIWQ_DEV ───────────────
@@ -50,6 +54,21 @@ const DEV_RP_PRIVACY = {
 } as const;
 
 /**
+ * The privacy + Proof-of-Adulthood dev RP (3b) — auto-seeded by `SIWQ_DEV`
+ * alongside the other two dev RPs, sharing the same `/dev-rp/callback` stub.
+ * Its `/authorize` island carries `mode: "privacy"` and
+ * `require_adulthood: true`; `/auth/challenge` echoes a pinned
+ * `reference_date`; apps/web runs the schema-19 prover. The ID token from
+ * `/token` carries both `acr = eidas-qes-personhood` *and* `age_over_18: true`
+ * — the joint 3a+3b assertion.
+ */
+const DEV_RP_ADULT = {
+  clientId: 'siwq-dev-rp-adult',
+  clientName: 'SIWQ Dev RP (Privacy + Adult)',
+  redirectUri: 'http://localhost:8787/dev-rp/callback',
+} as const;
+
+/**
  * PKCE — the RFC 7636 Appendix B known-answer pair. The privacy test runs the
  * full `/token` exchange, so it needs the matching verifier alongside the
  * challenge.
@@ -69,6 +88,18 @@ const FIXTURE = {
    * issuer is not on the trusted list ⇒ `error=access_denied` redirect.
    */
   untrustedP7s: join(FIXTURES_DIR, 'testissuer-b-binding.qkb.p7s'),
+  /**
+   * 3b — UA QES with a UNZR-carrying ETSI natural-person cert; DOB
+   * `19900115` (well over 18 vs. any current `reference_date`). Drives a
+   * verifying v19 (privacy + adult) proof.
+   */
+  adultP7s: join(FIXTURES_DIR, 'testanchor-unzr-adult.qkb.p7s'),
+  /**
+   * 3b — same shape as `adultP7s` but with a DOB ~10 years before today.
+   * The in-circuit `dob_int + 180000 <= reference_date` check fails ⇒ no
+   * verifying proof; the user is blocked from a `code` redirect.
+   */
+  minorP7s: join(FIXTURES_DIR, 'testanchor-unzr-minor.qkb.p7s'),
 } as const;
 
 /** A real Longfellow prove is ~16 s; the flow adds round trips. Be generous. */
@@ -125,24 +156,39 @@ function decodeJwtClaims(jwt: string): Record<string, unknown> {
   ) as Record<string, unknown>;
 }
 
+/** A privacy-mode (or privacy+adult) dev RP — extends `DevRp` with display name. */
+type PersonhoodRp = DevRp & { clientName: string };
+
+/** Escape a string for use in a `RegExp` literal (matched against the heading text). */
+function escRe(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 /**
- * Drive one full privacy-mode browser login through the privacy dev RP and
- * return the authorization `code` from the RP callback.
+ * Drive one full personhood-mode browser login (privacy or privacy + adult)
+ * and return the authorization `code` from the RP callback.
  *
  * Privacy mode resolves no account, so consent can never be remembered — the
- * consent screen shows on *every* login; this always clicks Allow.
+ * consent screen shows on *every* login; this always clicks Allow. For the
+ * privacy+adult RP the apps/web flow additionally runs the `p7s_inspect`
+ * country/UNZR fail-fast pre-check and the v19 prover; this helper is
+ * agnostic — the IdP routes by the RP's `require_adulthood`.
  */
-async function runPrivacyLogin(
+async function runPersonhoodLogin(
   page: Page,
+  rp: PersonhoodRp,
+  p7sPath: string,
   state: string,
   nonce: string,
 ): Promise<string> {
-  await page.goto(authorizeUrl(DEV_RP_PRIVACY, state, nonce));
+  await page.goto(authorizeUrl(rp, state, nonce));
   await expect(
-    page.getByRole('heading', { name: /Sign in to SIWQ Dev RP \(Privacy\)/ }),
+    page.getByRole('heading', {
+      name: new RegExp(`Sign in to ${escRe(rp.clientName)}`),
+    }),
   ).toBeVisible();
 
-  await startSignIn(page, FIXTURE.trustedP7s);
+  await startSignIn(page, p7sPath);
 
   await expect(
     page.getByRole('heading', { name: /Allow .* to sign you in/ }),
@@ -152,26 +198,29 @@ async function runPrivacyLogin(
 
   await page.waitForURL(/\/dev-rp\/callback\?/, { timeout: FLOW_TIMEOUT });
   const landed = new URL(page.url());
-  expect(landed.origin + landed.pathname).toBe(DEV_RP_PRIVACY.redirectUri);
+  expect(landed.origin + landed.pathname).toBe(rp.redirectUri);
   expect(landed.searchParams.get('state')).toBe(state);
   const code = landed.searchParams.get('code');
-  expect(code, 'a privacy login delivers an authorization code').toMatch(/.+/);
+  expect(code, 'a personhood login delivers an authorization code').toMatch(
+    /.+/,
+  );
   return code as string;
 }
 
 /**
- * Redeem an authorization `code` at `/token` (PKCE) for the privacy dev RP,
- * and return the decoded ID-token claims.
+ * Redeem an authorization `code` at `/token` (PKCE) for the named dev RP and
+ * return the decoded ID-token claims.
  */
 async function tokenClaims(
   page: Page,
+  rp: DevRp,
   code: string,
 ): Promise<Record<string, unknown>> {
   const res = await page.request.post('/token', {
     form: {
       grant_type: 'authorization_code',
       code,
-      client_id: DEV_RP_PRIVACY.clientId,
+      client_id: rp.clientId,
       code_verifier: PKCE_VERIFIER,
     },
   });
@@ -351,25 +400,33 @@ test.describe('OIDC /authorize browser flow', () => {
     // circuit, resolves no account, and mints a per-login random `sub`.
 
     // ── login 1 ──────────────────────────────────────────────────────────
-    const code1 = await runPrivacyLogin(
+    const code1 = await runPersonhoodLogin(
       page,
+      DEV_RP_PRIVACY,
+      FIXTURE.trustedP7s,
       'rp-state-priv-1',
       'oidc-nonce-priv-1',
     );
-    const claims1 = await tokenClaims(page, code1);
+    const claims1 = await tokenClaims(page, DEV_RP_PRIVACY, code1);
     expect(
       claims1.acr,
       'privacy mode → the ID token asserts personhood, not identity',
     ).toBe('eidas-qes-personhood');
     expect(typeof claims1.sub, 'the ID token carries a subject').toBe('string');
+    expect(
+      claims1.age_over_18,
+      'a non-adulthood RP must not emit age_over_18',
+    ).toBeUndefined();
 
     // ── login 2 — a second privacy login by the same QES holder ──────────
-    const code2 = await runPrivacyLogin(
+    const code2 = await runPersonhoodLogin(
       page,
+      DEV_RP_PRIVACY,
+      FIXTURE.trustedP7s,
       'rp-state-priv-2',
       'oidc-nonce-priv-2',
     );
-    const claims2 = await tokenClaims(page, code2);
+    const claims2 = await tokenClaims(page, DEV_RP_PRIVACY, code2);
     expect(claims2.acr).toBe('eidas-qes-personhood');
 
     // The defining privacy property: no account, no pairwise pseudonym — each
@@ -379,5 +436,88 @@ test.describe('OIDC /authorize browser flow', () => {
       claims2.sub,
       'two privacy logins by the same holder yield two different subjects',
     ).not.toBe(claims1.sub);
+  });
+
+  test('adulthood mode → adult UA fixture → age_over_18: true', async ({
+    page,
+  }) => {
+    // A privacy + Proof-of-Adulthood login: apps/web reads `mode: "privacy"`
+    // + `require_adulthood: true` from the island; `/auth/challenge` pins a
+    // `reference_date`; the `p7s_inspect` fail-fast pre-check passes
+    // (country = UA, has_unzr = true); the worker runs the v19 prover; the
+    // IdP verifies the schema-19 blob and emits an ID token with
+    // `acr = eidas-qes-personhood` *and* `age_over_18 = true`.
+    const code = await runPersonhoodLogin(
+      page,
+      DEV_RP_ADULT,
+      FIXTURE.adultP7s,
+      'rp-state-adult',
+      'oidc-nonce-adult',
+    );
+    const claims = await tokenClaims(page, DEV_RP_ADULT, code);
+
+    expect(
+      claims.acr,
+      'adulthood + privacy keeps the personhood ACR',
+    ).toBe('eidas-qes-personhood');
+    expect(
+      claims.age_over_18,
+      '3b adulthood RP → the ID token carries age_over_18: true',
+    ).toBe(true);
+    // Privacy property preserved across the adulthood gate — fresh `sub`,
+    // no account.
+    expect(typeof claims.sub, 'the ID token carries a subject').toBe('string');
+  });
+
+  test('adulthood mode → under-18 UA fixture → no code redirect', async ({
+    page,
+  }) => {
+    // The fail-fast pre-check passes for this fixture (country = UA, the
+    // cert carries a UNZR), so the prover runs. The in-circuit age test
+    // (`dob_int + 180000 <= reference_date`) fails, so no verifying proof
+    // can be produced — surfacing as either a worker error (the catch-unwind
+    // path) or an `/authorize/verify` rejection that redirects with
+    // `error=access_denied`. Both are acceptable; what matters is that no
+    // `code` is delivered for an under-18 holder.
+    await page.goto(authorizeUrl(DEV_RP_ADULT, 'rp-state-minor', 'oidc-nonce-minor'));
+    await expect(
+      page.getByRole('heading', {
+        name: new RegExp(`Sign in to ${escRe(DEV_RP_ADULT.clientName)}`),
+      }),
+    ).toBeVisible();
+
+    await startSignIn(page, FIXTURE.minorP7s);
+
+    // Wait for whichever rejection shape surfaces first.
+    const outcome = await Promise.race([
+      page
+        .getByRole('heading', { name: /Something went wrong/ })
+        .waitFor({ timeout: FLOW_TIMEOUT })
+        .then((): 'app-error' => 'app-error'),
+      page
+        .waitForURL(/\/dev-rp\/callback\?/, { timeout: FLOW_TIMEOUT })
+        .then((): 'callback' => 'callback'),
+    ]);
+
+    if (outcome === 'callback') {
+      // The RP-redirect shape: must be `error=access_denied`, never a code.
+      const landed = new URL(page.url());
+      expect(landed.origin + landed.pathname).toBe(DEV_RP_ADULT.redirectUri);
+      expect(
+        landed.searchParams.get('code'),
+        'no code for an under-18 holder',
+      ).toBeNull();
+      expect(
+        landed.searchParams.get('error'),
+        'an under-18 holder yields access_denied',
+      ).toBe('access_denied');
+    } else {
+      // The worker-error shape: the in-app error panel is shown and the page
+      // has not navigated to the RP callback.
+      expect(
+        page.url(),
+        'no code redirect for an under-18 holder (in-app error shape)',
+      ).not.toContain('/dev-rp/callback');
+    }
   });
 });
