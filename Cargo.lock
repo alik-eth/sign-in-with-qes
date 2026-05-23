@@ -2283,6 +2283,7 @@ dependencies = [
  "jsonwebtoken",
  "longfellow",
  "p256",
+ "p7s",
  "rand 0.9.4",
  "ruzstd",
  "serde",

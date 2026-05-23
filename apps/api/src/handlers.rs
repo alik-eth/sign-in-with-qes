@@ -16,13 +16,13 @@ use axum::http::{header, HeaderValue, Method};
 use axum::response::Html;
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tower_http::cors::CorsLayer;
 
 use crate::error::ApiResult;
 use crate::state::AppState;
-use crate::{challenges, util};
+use crate::{challenges, clients, util};
 
 /// Build the non-OIDC application router (`/healthz`, `/auth/challenge`).
 ///
@@ -83,6 +83,20 @@ async fn dev_rp_callback() -> Html<&'static str> {
 // POST /auth/challenge
 // ---------------------------------------------------------------------------
 
+/// `POST /auth/challenge` request body. Every field optional.
+///
+/// `client_id` is the 3b Proof-of-Adulthood routing hint — when set and
+/// the client is an adulthood client, the server pins
+/// `reference_date = util::reference_date_today_utc()` on the challenge row
+/// and echoes it in the response so the browser can bind it into the proof.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct ChallengeRequest {
+    /// The relying party's `client_id` (3b — needed only for adulthood
+    /// `reference_date` pinning; the rest of the flow is RP-agnostic).
+    client_id: Option<String>,
+}
+
 #[derive(Serialize)]
 struct ChallengeResponse {
     /// Opaque id the client echoes back when submitting a proof.
@@ -94,9 +108,32 @@ struct ChallengeResponse {
     context: String,
     /// Expiry, Unix seconds.
     expires_at: i64,
+    /// 3b — the IdP-pinned `reference_date` (`YYYYMMDD u32`) for an
+    /// adulthood client; omitted when the calling client is non-adulthood.
+    /// The browser binds it as a public input to the v18 / v19 proof.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reference_date: Option<u32>,
 }
 
-async fn post_challenge(State(st): State<AppState>) -> ApiResult<Json<ChallengeResponse>> {
+async fn post_challenge(
+    State(st): State<AppState>,
+    body: Option<Json<ChallengeRequest>>,
+) -> ApiResult<Json<ChallengeResponse>> {
+    let req = body.map(|Json(r)| r).unwrap_or_default();
+
+    // Pin a Proof-of-Adulthood `reference_date` when the caller named an
+    // adulthood relying party. A missing / non-adulthood / unknown client
+    // resolves to `None` — the challenge stays a plain freshness challenge.
+    let reference_date = match &req.client_id {
+        Some(id) if !id.is_empty() => match clients::get_client(&st.db, id).await? {
+            Some(client) if client.requires_adulthood() => {
+                Some(util::reference_date_today_utc())
+            }
+            _ => None,
+        },
+        _ => None,
+    };
+
     let c = match (
         st.config.dev_mode,
         &st.config.dev_nonce,
@@ -116,20 +153,26 @@ async fn post_challenge(State(st): State<AppState>) -> ApiResult<Json<ChallengeR
                 context,
                 &context_hash,
                 st.config.challenge_ttl_secs,
+                reference_date,
             )
             .await?
         }
-        _ => challenges::create_challenge(&st.db, st.config.challenge_ttl_secs).await?,
+        _ => {
+            challenges::create_challenge(&st.db, st.config.challenge_ttl_secs, reference_date)
+                .await?
+        }
     };
     tracing::info!(
-        "POST /auth/challenge issued challenge_id={} (dev_mode={})",
+        "POST /auth/challenge issued challenge_id={} (dev_mode={}, reference_date={:?})",
         c.id,
-        st.config.dev_mode
+        st.config.dev_mode,
+        c.reference_date,
     );
     Ok(Json(ChallengeResponse {
         challenge_id: c.id,
         nonce: util::b64_encode(&c.nonce),
         context: c.context,
         expires_at: c.expires_at,
+        reference_date: c.reference_date,
     }))
 }

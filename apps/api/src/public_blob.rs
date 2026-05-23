@@ -104,3 +104,73 @@ pub fn parse_privacy(public_blob: &[u8]) -> Result<PrivacyPublicInputs, ApiError
         issuer_pk: p.issuer_pk,
     })
 }
+
+/// The public outputs of a **regular+adult** (schema 18, 3b) p7s proof.
+///
+/// Adult layout, 169 bytes: `4 schema | 32 context_hash | 32 nonce |
+/// 32 enroll_nullifier | 65 issuer_pk | 4 reference_date`. Identical to v16
+/// plus a trailing 4-byte `reference_date` (`YYYYMMDD u32`, little-endian).
+#[derive(Debug, Clone)]
+pub struct AdultPublicInputs {
+    /// `SHA-256(context_bytes)` — server-issued application binding.
+    pub context_hash: [u8; CONTEXT_HASH_LEN],
+    /// Server-issued freshness nonce, bound into the signed payload.
+    pub nonce: [u8; NONCE_LEN],
+    /// Deterministic pseudonym for "1 human = 1 account" Sybil resistance.
+    pub enroll_nullifier: [u8; ENROLL_NULLIFIER_LEN],
+    /// Issuer/root public key, validated off-circuit (SEC1-uncompressed
+    /// P-256).
+    pub issuer_pk: [u8; ISSUER_PK_LEN],
+    /// IdP-pinned Proof-of-Adulthood reference date (`YYYYMMDD u32`). The
+    /// in-circuit age test asserts `dob_int + 180000 <= reference_date`;
+    /// the server additionally requires this to equal the value the
+    /// challenge row stashed (the freshness pin for the date).
+    pub reference_date: u32,
+}
+
+/// Parse a serialized **regular+adult** (schema 18) p7s public blob.
+///
+/// Returns `400 Bad Request` for any malformed input — including a v16, v17
+/// or v19 blob whose schema gate fails here. That rejection *is* the
+/// schema-mode match check for a regular+adult client.
+pub fn parse_adult(public_blob: &[u8]) -> Result<AdultPublicInputs, ApiError> {
+    let p = longfellow::p7s_zk::adult::parse_public_blob_adult(public_blob)
+        .map_err(|e| ApiError::BadRequest(format!("malformed adult public blob: {e:#}")))?;
+    Ok(AdultPublicInputs {
+        context_hash: p.context_hash,
+        nonce: p.nonce,
+        enroll_nullifier: p.enroll_nullifier,
+        issuer_pk: p.issuer_pk,
+        reference_date: p.reference_date,
+    })
+}
+
+/// The public outputs of a **privacy+adult** (schema 19, 3b) p7s proof.
+///
+/// Privacy+adult layout, 137 bytes: `4 schema | 32 context_hash | 32 nonce |
+/// 65 issuer_pk | 4 reference_date`. Identical to v17 privacy plus a
+/// trailing 4-byte `reference_date`. **No** `enroll_nullifier`.
+#[derive(Debug, Clone)]
+pub struct PrivacyAdultPublicInputs {
+    pub context_hash: [u8; CONTEXT_HASH_LEN],
+    pub nonce: [u8; NONCE_LEN],
+    pub issuer_pk: [u8; ISSUER_PK_LEN],
+    pub reference_date: u32,
+}
+
+/// Parse a serialized **privacy+adult** (schema 19) p7s public blob.
+///
+/// Returns `400 Bad Request` for any malformed input — including a v16, v17
+/// or v18 blob whose schema gate fails here. That rejection *is* the
+/// schema-mode match check for a privacy+adult client.
+pub fn parse_privacy_adult(public_blob: &[u8]) -> Result<PrivacyAdultPublicInputs, ApiError> {
+    let p = longfellow::p7s_zk::adult::parse_public_blob_privacy_adult(public_blob).map_err(
+        |e| ApiError::BadRequest(format!("malformed privacy+adult public blob: {e:#}")),
+    )?;
+    Ok(PrivacyAdultPublicInputs {
+        context_hash: p.context_hash,
+        nonce: p.nonce,
+        issuer_pk: p.issuer_pk,
+        reference_date: p.reference_date,
+    })
+}

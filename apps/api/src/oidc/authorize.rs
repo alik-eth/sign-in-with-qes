@@ -89,7 +89,15 @@ pub async fn authorize(
     }
 
     // Valid request — serve the QES login UI, carrying the request context.
+    // For a Proof-of-Adulthood client (3b) the island additionally carries
+    // the IdP-pinned `reference_date` (current UTC `YYYYMMDD`). The
+    // `/auth/challenge` call also pins it server-side on the challenge row;
+    // these two pinnings agree except across an exact-midnight-UTC race, in
+    // which case the user retries and the next attempt is self-consistent.
     let nonce = params.get("nonce").map(String::as_str);
+    let reference_date = client
+        .requires_adulthood()
+        .then(util::reference_date_today_utc);
     Html(login_page(
         &state.app.config.web_dist,
         &client,
@@ -97,6 +105,7 @@ pub async fn authorize(
         state_param,
         nonce,
         code_challenge,
+        reference_date,
     ))
     .into_response()
 }
@@ -283,13 +292,20 @@ async fn grant_consent(
     }
 }
 
-/// The authentication core — mode-aware. Decodes the submission, then
-/// dispatches on the client's verification mode: regular mode verifies
-/// against the v16 circuit, resolves a peppered account, and routes through
-/// first-time-then-remembered consent; privacy mode verifies against the
-/// privacy circuit, resolves **no** account, and mints a per-login random
-/// subject behind the consent screen. Every failure collapses into a
-/// human-readable reason string the caller turns into `access_denied`.
+/// The authentication core — mode-aware × adulthood-aware (4-way). Decodes
+/// the submission, then dispatches on `(mode, require_adulthood)`:
+///
+/// | `mode`    | `require_adulthood` | verify against           | account-side             |
+/// |-----------|---------------------|--------------------------|--------------------------|
+/// | regular   | false               | v16 circuit (schema 16)  | peppered Sybil account   |
+/// | privacy   | false               | privacy circuit (v17)    | no account; random sub   |
+/// | regular   | true                | v18 adult circuit        | peppered Sybil account   |
+/// | privacy   | true                | v19 privacy+adult        | no account; random sub   |
+///
+/// The adult branches additionally pin `blob.reference_date` against the
+/// per-challenge stash (mismatch → access_denied). Every failure collapses
+/// into a human-readable reason string the caller turns into
+/// `access_denied`.
 async fn run_authentication(
     state: &OidcState,
     req: &VerifyRequest,
@@ -299,21 +315,33 @@ async fn run_authentication(
     let public_blob_bytes = util::b64_decode(&req.public_blob)
         .map_err(|e| format!("public_blob is not base64: {e}"))?;
 
-    if client.is_privacy() {
-        run_privacy_authentication(state, req, client, proof, public_blob_bytes).await
-    } else {
-        run_regular_authentication(state, req, client, proof, public_blob_bytes).await
+    match (client.is_privacy(), client.requires_adulthood()) {
+        (false, false) => {
+            run_regular_authentication(state, req, client, proof, public_blob_bytes).await
+        }
+        (true, false) => {
+            run_privacy_authentication(state, req, client, proof, public_blob_bytes).await
+        }
+        (false, true) => {
+            run_adult_authentication(state, req, client, proof, public_blob_bytes).await
+        }
+        (true, true) => {
+            run_privacy_adult_authentication(state, req, client, proof, public_blob_bytes).await
+        }
     }
 }
 
 /// Consume the single-use QES freshness challenge and assert the proof
-/// binds it — the freshness / replay defense, shared by both modes.
+/// binds its nonce + context_hash. Returns the consumed challenge so the
+/// adult variants can additionally pin its `reference_date` against the
+/// proof's blob `reference_date`. The freshness / replay defense — shared
+/// across all four (mode, require_adulthood) branches.
 async fn consume_and_check_freshness(
     db: &SqlitePool,
     challenge_id: &str,
     proof_nonce: &[u8],
     proof_context_hash: &[u8],
-) -> Result<(), String> {
+) -> Result<challenges::Challenge, String> {
     let challenge = challenges::consume_challenge(db, challenge_id)
         .await
         .map_err(|e| format!("challenge rejected: {e}"))?;
@@ -323,7 +351,7 @@ async fn consume_and_check_freshness(
     if challenge.context_hash.as_slice() != proof_context_hash {
         return Err("context_hash in proof does not match the challenge".into());
     }
-    Ok(())
+    Ok(challenge)
 }
 
 /// Regular (v16) mode: parse the schema-16 blob, verify against the v16
@@ -454,6 +482,159 @@ async fn run_privacy_authentication(
     Ok(AuthOutcome::ConsentRequired(ticket))
 }
 
+/// Pin the proof's `reference_date` to the value the IdP stashed on the
+/// challenge row — the freshness defense for the Proof-of-Adulthood date.
+/// A missing stash (challenge issued by a non-adulthood path) and any
+/// mismatch are both rejected. The proof's in-circuit age check is
+/// `dob_int + 180000 <= reference_date`; the stash guarantees the
+/// `reference_date` is one the IdP itself pinned at challenge-issue.
+fn check_reference_date_pin(
+    challenge: &challenges::Challenge,
+    blob_reference_date: u32,
+) -> Result<(), String> {
+    let stashed = challenge.reference_date.ok_or_else(|| {
+        "challenge has no reference_date stash (issued for a non-adulthood client)".to_string()
+    })?;
+    if stashed != blob_reference_date {
+        return Err(format!(
+            "reference_date in proof ({blob_reference_date}) does not match the stash ({stashed})"
+        ));
+    }
+    Ok(())
+}
+
+/// Regular+adult (schema 18) mode: parse the schema-18 blob, pin its
+/// `reference_date` against the per-challenge stash, verify against the
+/// adult circuit, then resolve the human and route through
+/// first-time-then-remembered consent (identical to v16's account-side
+/// shape). A blob whose schema is anything other than 18 fails the parse.
+async fn run_adult_authentication(
+    state: &OidcState,
+    req: &VerifyRequest,
+    client: &clients::RelyingParty,
+    proof: Vec<u8>,
+    public_blob_bytes: Vec<u8>,
+) -> Result<AuthOutcome, String> {
+    let db = &state.app.db;
+    let public = public_blob::parse_adult(&public_blob_bytes)
+        .map_err(|e| format!("adult public_blob does not parse: {e}"))?;
+    let challenge =
+        consume_and_check_freshness(db, &req.challenge_id, &public.nonce, &public.context_hash)
+            .await?;
+    check_reference_date_pin(&challenge, public.reference_date)?;
+
+    // Cryptographic verification against the adult circuit — CPU-heavy.
+    let adult_verifier = verifier::embedded_adult_verifier()
+        .map_err(|e| format!("adult verifier unavailable: {e:#}"))?;
+    let outputs =
+        tokio::task::spawn_blocking(move || adult_verifier.verify(&public_blob_bytes, &proof))
+            .await
+            .map_err(|e| format!("verification task failed: {e}"))?
+            .map_err(|e| format!("adult proof rejected: {e:#}"))?;
+
+    // Off-circuit anchor check: the issuer must be a trusted EU QTSP.
+    state
+        .app
+        .trusted_list
+        .validate_issuer(&outputs.issuer_pk, util::now_unix())
+        .map_err(|e| format!("issuer not trusted: {e}"))?;
+
+    // Account-side shape — identical to v16 regular mode. Adulthood is an
+    // orthogonal claim, not an account-resolution input.
+    let pepper = state
+        .app
+        .config
+        .oidc_pepper
+        .as_deref()
+        .ok_or_else(|| "OIDC pepper is not configured".to_string())?;
+    let (account_key, _is_new) = accounts::resolve_account(db, pepper, &outputs.enroll_nullifier)
+        .await
+        .map_err(|e| format!("account resolution failed: {e}"))?;
+
+    if consent::has_consent(db, &account_key, &client.client_id)
+        .await
+        .map_err(|e| format!("consent lookup failed: {e}"))?
+    {
+        let code = mint_code_for(
+            db,
+            &client.client_id,
+            &account_key,
+            req.nonce.as_deref(),
+            &req.code_challenge,
+        )
+        .await?;
+        return Ok(AuthOutcome::Code(code));
+    }
+    let ticket = consent::mint_consent_ticket(
+        db,
+        &consent::AuthorizationContext {
+            account_key: account_key.to_vec(),
+            client_id: client.client_id.clone(),
+            redirect_uri: req.redirect_uri.clone(),
+            state: req.state.clone(),
+            nonce: req.nonce.clone(),
+            code_challenge: req.code_challenge.clone(),
+        },
+    )
+    .await
+    .map_err(|e| format!("consent-ticket minting failed: {e}"))?;
+    Ok(AuthOutcome::ConsentRequired(ticket))
+}
+
+/// Privacy+adult (schema 19) mode: parse the schema-19 blob, pin its
+/// `reference_date` against the per-challenge stash, verify against the
+/// privacy+adult circuit, and — with **no** account and **no** Sybil key —
+/// mint a fresh 256-bit random subject behind the consent screen
+/// (identical to v17 privacy's `sub` shape). A blob whose schema is
+/// anything other than 19 fails the parse.
+async fn run_privacy_adult_authentication(
+    state: &OidcState,
+    req: &VerifyRequest,
+    client: &clients::RelyingParty,
+    proof: Vec<u8>,
+    public_blob_bytes: Vec<u8>,
+) -> Result<AuthOutcome, String> {
+    let db = &state.app.db;
+    let public = public_blob::parse_privacy_adult(&public_blob_bytes)
+        .map_err(|e| format!("privacy+adult public_blob does not parse: {e}"))?;
+    let challenge =
+        consume_and_check_freshness(db, &req.challenge_id, &public.nonce, &public.context_hash)
+            .await?;
+    check_reference_date_pin(&challenge, public.reference_date)?;
+
+    // Cryptographic verification against the privacy+adult circuit.
+    let privacy_adult_verifier = verifier::embedded_privacy_adult_verifier()
+        .map_err(|e| format!("privacy+adult verifier unavailable: {e:#}"))?;
+    let outputs = tokio::task::spawn_blocking(move || {
+        privacy_adult_verifier.verify(&public_blob_bytes, &proof)
+    })
+    .await
+    .map_err(|e| format!("verification task failed: {e}"))?
+    .map_err(|e| format!("privacy+adult proof rejected: {e:#}"))?;
+
+    state
+        .app
+        .trusted_list
+        .validate_issuer(&outputs.issuer_pk, util::now_unix())
+        .map_err(|e| format!("issuer not trusted: {e}"))?;
+
+    let subject = util::random_bytes(32);
+    let ticket = consent::mint_consent_ticket(
+        db,
+        &consent::AuthorizationContext {
+            account_key: subject,
+            client_id: client.client_id.clone(),
+            redirect_uri: req.redirect_uri.clone(),
+            state: req.state.clone(),
+            nonce: req.nonce.clone(),
+            code_challenge: req.code_challenge.clone(),
+        },
+    )
+    .await
+    .map_err(|e| format!("consent-ticket minting failed: {e}"))?;
+    Ok(AuthOutcome::ConsentRequired(ticket))
+}
+
 /// Resolve the relying party's pairwise subject and mint a single-use
 /// authorization code bound to the PKCE `S256` challenge.
 async fn mint_code_for(
@@ -566,6 +747,7 @@ fn login_page(
     state: Option<&str>,
     nonce: Option<&str>,
     code_challenge: &str,
+    reference_date: Option<u32>,
 ) -> String {
     let context = json!({
         "client_id": client.client_id,
@@ -580,6 +762,13 @@ fn login_page(
         // 3a: the verification mode drives which prover/circuit the
         // `@siwq/web` app uses — `regular` (v16) or `privacy` (schema 17).
         "mode": client.mode.as_str(),
+        // 3b: the Proof-of-Adulthood toggle drives which adult variant the
+        // app picks (v18 / v19) and surfaces the country / UNZR fail-fast
+        // pre-check. `reference_date` is the IdP-pinned `YYYYMMDD` the app
+        // binds as a public input to the adult proof (omitted for a
+        // non-adulthood client — the field is `null`).
+        "require_adulthood": client.requires_adulthood(),
+        "reference_date": reference_date,
     });
     // Neutralize `</script>` breakout: `<` becomes the JSON escape `<`.
     let context_json = context.to_string().replace('<', "\\u003c");

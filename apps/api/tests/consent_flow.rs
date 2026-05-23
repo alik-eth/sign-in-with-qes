@@ -116,6 +116,7 @@ async fn seed_challenge(state: &OidcState, challenge_id: &str) {
         "fixture-context",
         &public.context_hash,
         300,
+        None,
     )
     .await
     .expect("seed the QES challenge");

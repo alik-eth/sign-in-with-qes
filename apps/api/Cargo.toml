@@ -70,3 +70,7 @@ tower = { version = "0.5", features = ["util"] }
 # dev-only features do NOT leak into the production `cargo build`, which
 # keeps longfellow verifier-only.
 longfellow = { path = "../../crates/longfellow", default-features = false, features = ["prover", "verifier", "std"] }
+# 3b adulthood-flow tests: build the adult witness + v18/v19 blobs from the
+# committed UA UNZR fixture before proving. Test-only — not in `siwq-api`'s
+# runtime `[dependencies]`.
+p7s = { path = "../../crates/p7s" }

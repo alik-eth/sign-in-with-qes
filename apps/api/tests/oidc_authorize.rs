@@ -310,6 +310,7 @@ async fn submitting_a_verified_proof_redirects_with_an_authorization_code() {
         "fixture-context",
         &public.context_hash,
         300,
+        None,
     )
     .await
     .expect("seed the QES challenge");
@@ -442,6 +443,7 @@ async fn an_untrusted_issuer_is_denied() {
         "fixture-context",
         &public.context_hash,
         300,
+        None,
     )
     .await
     .expect("seed the QES challenge");
@@ -472,6 +474,7 @@ async fn a_mismatched_nonce_is_denied() {
         "fixture-context",
         &public.context_hash,
         300,
+        None,
     )
     .await
     .expect("seed the QES challenge");
@@ -495,6 +498,7 @@ async fn a_replayed_challenge_is_denied() {
         "fixture-context",
         &public.context_hash,
         300,
+        None,
     )
     .await
     .expect("seed the QES challenge");

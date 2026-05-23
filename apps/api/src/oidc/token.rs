@@ -77,17 +77,20 @@ pub async fn token(
 
     // Mint the ES256 ID token and the opaque access token. The `acr`
     // reflects the client's verification mode — privacy mode asserts
-    // personhood, regular mode asserts uniqueness.
+    // personhood, regular mode asserts uniqueness. 3b: an adulthood client
+    // additionally emits the `age_over_18: true` claim.
     let acr = if client.is_privacy() {
         "eidas-qes-personhood"
     } else {
         "eidas-qes"
     };
+    let age_over_18 = client.requires_adulthood().then_some(true);
     let id_token = state.keys.mint_id_token(
         &req.client_id,
         &consumed.pairwise_sub,
         consumed.nonce.as_deref(),
         acr,
+        age_over_18,
     )?;
     let access_token = URL_SAFE_NO_PAD.encode(util::random_bytes(32));
     store_access_token(db, &access_token, &consumed.pairwise_sub).await?;

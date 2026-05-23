@@ -197,6 +197,7 @@ async fn run_login(app: &Router, state: &OidcState, client_id: &str, redirect_ur
         "fixture-context",
         &public.context_hash,
         300,
+        None,
     )
     .await
     .expect("seed the QES challenge");

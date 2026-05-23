@@ -29,19 +29,24 @@ use sqlx::SqlitePool;
 /// is a hard fork too: a stale 2b database file must be **deleted**.
 ///
 /// 3b adds the `relying_parties.require_adulthood` column (the Proof of
-/// Adulthood per-client toggle). For the same reason, 3a→3b is a hard fork
-/// too: a stale 3a database file must be **deleted**, not migrated.
+/// Adulthood per-client toggle) and the `challenges.reference_date` column
+/// (the per-login pinned date, NULL for a non-adulthood challenge). For the
+/// same reason, 3a→3b is a hard fork too: a stale 3a database file must be
+/// **deleted**, not migrated.
 const MIGRATIONS: &[&str] = &[
     // Issued, single-use authentication challenges. The QES proof inside
-    // the OIDC `/authorize` flow still binds a fresh nonce + context.
+    // the OIDC `/authorize` flow still binds a fresh nonce + context. 3b
+    // adds `reference_date` — the per-login `YYYYMMDD u32` IdP pin for an
+    // adulthood client, NULL otherwise.
     "CREATE TABLE IF NOT EXISTS challenges (
-        id           TEXT    PRIMARY KEY,
-        nonce        BLOB    NOT NULL,
-        context      TEXT    NOT NULL,
-        context_hash BLOB    NOT NULL,
-        created_at   INTEGER NOT NULL,
-        expires_at   INTEGER NOT NULL,
-        consumed     INTEGER NOT NULL DEFAULT 0
+        id              TEXT    PRIMARY KEY,
+        nonce           BLOB    NOT NULL,
+        context         TEXT    NOT NULL,
+        context_hash    BLOB    NOT NULL,
+        created_at      INTEGER NOT NULL,
+        expires_at      INTEGER NOT NULL,
+        consumed        INTEGER NOT NULL DEFAULT 0,
+        reference_date  INTEGER
     )",
     // Registered OIDC relying parties. `redirect_uris` is a JSON array of
     // exact-match URIs; `client_secret` NULL ⇒ a public (PKCE-only) client.

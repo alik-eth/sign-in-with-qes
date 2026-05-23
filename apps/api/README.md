@@ -138,10 +138,12 @@ per-relying-party pseudonymous `sub`), `authorization_codes`,
 > column (`regular` / `privacy` verification mode) — for the same reason,
 > a stale 2b database file must be **deleted**.
 >
-> **3a → 3b is a hard fork too.** 3b adds the
-> `relying_parties.require_adulthood` column (the Proof-of-Adulthood
-> per-client toggle) — for the same reason, a stale 3a database file must
-> be **deleted**.
+> **3a → 3b is a hard fork too.** 3b adds two new columns —
+> `relying_parties.require_adulthood` (the per-client Proof-of-Adulthood
+> toggle) and `challenges.reference_date` (the per-login IdP-pinned
+> `YYYYMMDD u32`, `NULL` for a non-adulthood challenge) — and `CREATE TABLE
+> IF NOT EXISTS` cannot add columns to an existing table, so a stale 3a
+> database file must be **deleted**, not migrated.
 
 ## Run
 

@@ -16,6 +16,21 @@ pub fn now_unix() -> i64 {
         .unwrap_or(0)
 }
 
+/// The current UTC calendar date as a `YYYYMMDD u32` (e.g. `2026-05-23 →
+/// 20260523`). The 3b Proof-of-Adulthood `reference_date` — pinned at
+/// challenge-issue time, stashed on the `challenges` row, and re-checked
+/// against the blob's `reference_date` at `POST /authorize/verify`.
+///
+/// The cross-midnight UTC race is a known benign edge case — a login that
+/// starts at 23:59:59 UTC and reaches `/auth/challenge` at 00:00:00 UTC
+/// may see two different dates between `GET /authorize`'s island and the
+/// stash; the user retries and the next attempt is self-consistent.
+pub fn reference_date_today_utc() -> u32 {
+    let now = time::OffsetDateTime::now_utc();
+    let date = now.date();
+    (date.year() as u32) * 10000 + (u8::from(date.month()) as u32) * 100 + (date.day() as u32)
+}
+
 /// `n` cryptographically-random bytes.
 pub fn random_bytes(n: usize) -> Vec<u8> {
     let mut buf = vec![0u8; n];

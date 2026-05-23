@@ -148,6 +148,7 @@ async fn seed_privacy_challenge(state: &OidcState, challenge_id: &str) {
         "fixture-context",
         &p.context_hash,
         300,
+        None,
     )
     .await
     .expect("seed the QES challenge");
