@@ -41,6 +41,20 @@ export interface OidcContext {
    * Absent / unrecognised → `regular` (a pre-3a IdP, or the fallback page).
    */
   mode: VerificationMode;
+  /**
+   * 3b — the relying party's Proof-of-Adulthood gate. When `true`, the app
+   * runs `p7s_inspect` first (country / UNZR fail-fast pre-check) and then
+   * picks the adult prover variant. Absent / non-boolean → `false`.
+   */
+  require_adulthood: boolean;
+  /**
+   * 3b — the IdP-pinned `reference_date` (`YYYYMMDD` integer) for an
+   * adulthood client; `null` for a non-adulthood client. **Informational
+   * only** — the value the adult prover actually binds is the one returned
+   * by `POST /auth/challenge` (which writes the same row the verifier later
+   * pins against), per api-builder's #70 contract.
+   */
+  reference_date: number | null;
 }
 
 /** Id of the JSON island the `/authorize` page embeds. */
@@ -79,6 +93,12 @@ export function readOidcContext(): OidcContext | null {
         submit_url: c.submit_url,
         // Unrecognised / absent → `regular` (a pre-3a IdP serves no `mode`).
         mode: c.mode === 'privacy' ? 'privacy' : 'regular',
+        // 3b — absent / non-boolean → `false` (a pre-3b IdP serves no field).
+        require_adulthood: c.require_adulthood === true,
+        // 3b — `YYYYMMDD` integer when adulthood, `null` otherwise. The
+        // server serializes `Option<u32>` as JSON number or `null`.
+        reference_date:
+          typeof c.reference_date === 'number' ? c.reference_date : null,
       };
     }
   } catch {

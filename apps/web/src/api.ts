@@ -35,11 +35,27 @@ async function readApiError(res: Response): Promise<string> {
 /**
  * Request a fresh QES challenge from the IdP (`challenge_url` from the OIDC
  * context). Throws if the IdP is unreachable or errors.
+ *
+ * 3b — passing `clientId` tells the server which RP is asking; for an
+ * adulthood RP, the server pins `reference_date = today (UTC, YYYYMMDD)` on
+ * the challenge row and echoes it back in the response. The browser then
+ * binds that exact value into the adult proof (the verifier later pins the
+ * proof's blob `reference_date` against this same stash). Omitting the id
+ * keeps the challenge a plain freshness one — the server's only
+ * non-adulthood-aware behaviour.
  */
 export async function requestChallenge(
   challengeUrl: string,
+  clientId?: string,
 ): Promise<Challenge> {
-  const res = await fetch(challengeUrl, { method: 'POST' });
+  const init: RequestInit = clientId
+    ? {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ client_id: clientId }),
+      }
+    : { method: 'POST' };
+  const res = await fetch(challengeUrl, init);
   if (!res.ok) throw new Error(`challenge request failed (HTTP ${res.status})`);
   return (await res.json()) as Challenge;
 }

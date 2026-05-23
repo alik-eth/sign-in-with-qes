@@ -36,6 +36,14 @@ export interface Challenge {
   context: string;
   /** Challenge expiry, unix seconds. */
   expires_at: number;
+  /**
+   * 3b — the IdP-pinned `reference_date` (`YYYYMMDD` integer) for an
+   * adulthood client; absent for a non-adulthood client. The browser passes
+   * this verbatim as the third argument to `p7s_prove_adult` /
+   * `p7s_prove_privacy_adult`; the verifier later pins the proof's blob
+   * `reference_date` against this same value (the challenge-row stash).
+   */
+  reference_date?: number;
 }
 
 /** A successful client-side prove — the worker's output. */
@@ -69,25 +77,72 @@ export interface ProveResult {
 /** Coarse phase of the worker's prove pipeline, surfaced for UI progress. */
 export type ProverPhase = 'loading-wasm' | 'proving';
 
-/** Main thread → worker. */
-export interface ProverRequest {
-  type: 'prove';
-  /** Raw bytes of the user's QES-signed `.p7s` — the `p7s_bytes` argument. */
-  p7sBytes: Uint8Array;
+/**
+ * Lightweight pre-prove inspection of a `.p7s` (3b — Plan Task 7). The
+ * worker calls `p7s_inspect` and returns the holder cert's country code +
+ * whether the cert carries the UA UNZR attribute. Used by `useProver`'s
+ * adulthood fail-fast pre-check, before kicking off the heavy prove.
+ */
+export interface InspectResult {
   /**
-   * Verifier context string — its UTF-8 bytes are the `challenge` (2nd)
-   * argument to `p7s_prove` / `p7s_prove_privacy`.
+   * 2-char ISO-3166 country code from the cert's ETSI natural-person
+   * `serialNumber` prefix (e.g. `"UA"`). Empty if the cert's serialNumber
+   * lacks the expected `[A-Z]{5}-` shape.
    */
-  context: string;
+  country: string;
   /**
-   * Verification mode — `regular` runs `p7s_prove` (v16 circuit), `privacy`
-   * runs `p7s_prove_privacy` (schema-17 circuit).
+   * `true` iff the holder cert carries the UA UNZR attribute (the date
+   * of birth source for the in-circuit age check).
    */
-  mode: VerificationMode;
+  hasUnzr: boolean;
 }
+
+/**
+ * Main thread → worker. An `inspect` request (3b adulthood pre-check) runs
+ * `p7s_inspect` and returns without proving; a `prove` request runs the
+ * heavy v16 / v17 / v18 / v19 prove selected by `(mode, requireAdulthood)`.
+ * Both messages may be sent to the same worker — the worker keeps wasm
+ * loaded between them so the inspect doesn't pay a separate init cost.
+ */
+export type ProverRequest =
+  | {
+      type: 'inspect';
+      /** Raw bytes of the user's QES-signed `.p7s` — `p7s_inspect` input. */
+      p7sBytes: Uint8Array;
+    }
+  | {
+      type: 'prove';
+      /** Raw bytes of the user's QES-signed `.p7s` — the `p7s_bytes` argument. */
+      p7sBytes: Uint8Array;
+      /**
+       * Verifier context string — its UTF-8 bytes are the `challenge` (2nd)
+       * argument to `p7s_prove` / `p7s_prove_privacy` / `p7s_prove_adult` /
+       * `p7s_prove_privacy_adult`.
+       */
+      context: string;
+      /**
+       * Verification mode — selects `p7s_prove` (v16) vs `p7s_prove_privacy`
+       * (v17) when `requireAdulthood` is false; selects `p7s_prove_adult`
+       * (v18) vs `p7s_prove_privacy_adult` (v19) when it is true.
+       */
+      mode: VerificationMode;
+      /**
+       * 3b — when `true`, run the adult prover variant; the worker selects
+       * `p7s_prove_adult` (`mode === 'regular'`) or `p7s_prove_privacy_adult`
+       * (`mode === 'privacy'`), pinning `referenceDate` into the proof.
+       */
+      requireAdulthood: boolean;
+      /**
+       * 3b — the IdP-pinned `YYYYMMDD` integer (from `/auth/challenge`) the
+       * adult prover binds as a public input. Must be set whenever
+       * `requireAdulthood` is `true`; ignored otherwise.
+       */
+      referenceDate: number | null;
+    };
 
 /** Worker → main thread. */
 export type ProverResponse =
   | { type: 'progress'; phase: ProverPhase }
+  | ({ type: 'inspect-result' } & InspectResult)
   | ({ type: 'result' } & ProveResult)
   | { type: 'error'; error: string };

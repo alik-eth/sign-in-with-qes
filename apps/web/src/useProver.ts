@@ -20,10 +20,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   Challenge,
+  InspectResult,
   ProveResult,
   ProverRequest,
   ProverResponse,
-  VerificationMode,
 } from './types';
 import {
   requestChallenge,
@@ -34,6 +34,25 @@ import {
 import type { OidcContext } from './oidcContext';
 import { buildBindingJson } from './bindingJson';
 import { qesSigningHandoff } from './qesHandoff';
+
+/**
+ * 3b — supported country set for Proof of Adulthood. The IdP's
+ * `SIWQ_ADULTHOOD_COUNTRIES` capability config defaults to `{UA}`; this app
+ * mirrors that default. The fail-fast pre-check blocks a `.p7s` whose
+ * holder-cert country is not in this set, before the heavy prove runs.
+ *
+ * Extending Proof of Adulthood to a second country touches three places
+ * (in lockstep with the IdP's capability set + the circuit's UNZR DOB
+ * routing): the IdP env var, this constant, and `countryDisplayName`.
+ */
+const SUPPORTED_ADULTHOOD_COUNTRIES = ['UA'] as const;
+
+/** Friendly country names for the fail-fast block message. */
+function supportedCountriesDisplay(): string {
+  return SUPPORTED_ADULTHOOD_COUNTRIES.map((c) =>
+    c === 'UA' ? 'Ukraine' : c,
+  ).join(', ');
+}
 
 /** Lifecycle of one sign-in attempt. */
 export type FlowStatus =
@@ -133,14 +152,58 @@ export function useProver(ctx: OidcContext): UseProver {
     setState(INITIAL);
   }, [stopTimer, killWorker]);
 
-  /** Run the worker prove for a signed `.p7s`; resolves with the ProveResult. */
-  const proveInWorker = useCallback(
-    (p7sBytes: Uint8Array, context: string, mode: VerificationMode) =>
-      new Promise<ProveResult>((resolve, reject) => {
+  /**
+   * Spawn (or reuse) the worker and inspect a `.p7s` without proving (3b —
+   * adulthood fail-fast pre-check). The worker stays alive for a follow-up
+   * `prove`, so this doesn't pay a separate wasm-init cost.
+   */
+  const inspectInWorker = useCallback(
+    (p7sBytes: Uint8Array) =>
+      new Promise<InspectResult>((resolve, reject) => {
         const worker = new Worker(
           new URL('./prover.worker.ts', import.meta.url),
           { type: 'module' },
         );
+        workerRef.current = worker;
+
+        worker.onmessage = (e: MessageEvent<ProverResponse>) => {
+          const msg = e.data;
+          if (msg.type === 'inspect-result') {
+            resolve({ country: msg.country, hasUnzr: msg.hasUnzr });
+          } else if (msg.type === 'error') {
+            reject(new Error(msg.error));
+          }
+        };
+        worker.onerror = (e) =>
+          reject(new Error(e.message || 'prover worker crashed'));
+
+        // No transfer — the main thread must keep `p7sBytes` for the
+        // follow-up `prove` message.
+        const req: ProverRequest = { type: 'inspect', p7sBytes };
+        worker.postMessage(req);
+      }),
+    [],
+  );
+
+  /**
+   * Run the worker prove for a signed `.p7s`; resolves with the ProveResult.
+   * Reuses the worker spawned by a preceding `inspectInWorker` when present —
+   * sharing one wasm init between inspect and prove.
+   */
+  const proveInWorker = useCallback(
+    (
+      p7sBytes: Uint8Array,
+      context: string,
+      mode: OidcContext['mode'],
+      requireAdulthood: boolean,
+      referenceDate: number | null,
+    ) =>
+      new Promise<ProveResult>((resolve, reject) => {
+        const worker =
+          workerRef.current ??
+          new Worker(new URL('./prover.worker.ts', import.meta.url), {
+            type: 'module',
+          });
         workerRef.current = worker;
 
         worker.onmessage = (e: MessageEvent<ProverResponse>) => {
@@ -157,14 +220,21 @@ export function useProver(ctx: OidcContext): UseProver {
               peakBytes: msg.peakBytes,
               fixture: msg.fixture,
             });
-          } else {
+          } else if (msg.type === 'error') {
             reject(new Error(msg.error));
           }
         };
         worker.onerror = (e) =>
           reject(new Error(e.message || 'prover worker crashed'));
 
-        const req: ProverRequest = { type: 'prove', p7sBytes, context, mode };
+        const req: ProverRequest = {
+          type: 'prove',
+          p7sBytes,
+          context,
+          mode,
+          requireAdulthood,
+          referenceDate,
+        };
         // Transfer the large p7s buffer zero-copy.
         worker.postMessage(req, [p7sBytes.buffer]);
       }),
@@ -180,8 +250,28 @@ export function useProver(ctx: OidcContext): UseProver {
     setState({ ...INITIAL, status: 'preparing' });
 
     try {
-      // 1. Fresh QES challenge from the IdP.
-      const challenge: Challenge = await requestChallenge(ctx.challenge_url);
+      // 1. Fresh QES challenge from the IdP. 3b: pass `client_id` so an
+      //    adulthood client's challenge row carries a pinned `reference_date`
+      //    — the same value the verifier later pins the proof against.
+      const challenge: Challenge = await requestChallenge(
+        ctx.challenge_url,
+        ctx.client_id,
+      );
+
+      // 3b — for an adulthood client, `/auth/challenge` must echo a
+      // `reference_date`; without it the adult prover has nothing to bind.
+      // Surface the wiring fault explicitly rather than calling
+      // `p7s_prove_adult` with a guessed value.
+      if (
+        ctx.require_adulthood &&
+        typeof challenge.reference_date !== 'number'
+      ) {
+        throw new Error(
+          'authorize: /auth/challenge did not return a reference_date ' +
+            'for an adulthood client',
+        );
+      }
+      const referenceDate = challenge.reference_date ?? null;
 
       // 2. Assemble the fresh 4-field binding JSON for this login.
       const { bytes: bindingBytes } = await buildBindingJson({ challenge });
@@ -207,7 +297,45 @@ export function useProver(ctx: OidcContext): UseProver {
       }, 100);
       setState((s) => ({ ...s, status: 'loading-wasm' }));
 
-      const prove = await proveInWorker(p7sBytes, challenge.context, ctx.mode);
+      // 4a. 3b fail-fast pre-check — for an adulthood client, parse the
+      //     `.p7s` first to confirm the cert is from a supported country and
+      //     carries the UNZR (date-of-birth) attribute the in-circuit age
+      //     check anchors on. Block with an actionable message rather than
+      //     running 16 s of prove that we already know will produce no
+      //     verifying proof. The inspect runs in the same worker; the
+      //     follow-up prove reuses its already-loaded wasm.
+      if (ctx.require_adulthood) {
+        // `p7sBytes` is needed again for the prove; reading via a fresh view
+        // (the inspect message doesn't transfer it, but be safe against
+        // future structured-clone vagaries).
+        const inspection = await inspectInWorker(p7sBytes);
+        if (
+          !(SUPPORTED_ADULTHOOD_COUNTRIES as readonly string[]).includes(
+            inspection.country,
+          )
+        ) {
+          const seen = inspection.country || 'unknown';
+          throw new Error(
+            `Proof of Adulthood here requires a certificate from: ` +
+              `${supportedCountriesDisplay()}. Your certificate is from: ` +
+              `${seen}.`,
+          );
+        }
+        if (!inspection.hasUnzr) {
+          throw new Error(
+            'Your certificate does not carry a date of birth and cannot be ' +
+              'used for age verification here.',
+          );
+        }
+      }
+
+      const prove = await proveInWorker(
+        p7sBytes,
+        challenge.context,
+        ctx.mode,
+        ctx.require_adulthood,
+        referenceDate,
+      );
       killWorker();
 
       // 5. Submit the proof to the IdP. The IdP resolves a redirect back to
@@ -253,7 +381,7 @@ export function useProver(ctx: OidcContext): UseProver {
           : 0,
       }));
     }
-  }, [ctx, stopTimer, killWorker, proveInWorker]);
+  }, [ctx, stopTimer, killWorker, inspectInWorker, proveInWorker]);
 
   const provideSignedFile = useCallback(async (file: File) => {
     // Resolve the pending handoff with the uploaded bytes; the `begin` flow,
