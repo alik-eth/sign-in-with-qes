@@ -7,18 +7,39 @@
 //! parser extracts the issuer pubkey from the CMS `certificates` SET
 //! and the circuit emits it as a public output.
 //!
-//! Output: `crates/p7s/fixtures/testanchor-a-binding.qkb.p7s`.
+//! Outputs (all written in one invocation, byte-deterministic):
+//!   - `crates/p7s/fixtures/testanchor-a-binding.qkb.p7s` — v16/v17 base
+//!   - `crates/p7s/fixtures/testanchor-a-root.der`        — root cert DER
+//!   - `crates/p7s/fixtures/testanchor-unzr-adult.qkb.p7s` — 3b adult variant
+//!   - `crates/p7s/fixtures/testanchor-unzr-minor.qkb.p7s` — 3b under-18 variant
 //!
 //! Pinned values:
 //!   - stable_id = b"TINUA-1234567890" (16 bytes, DIIA RNOKPP shape)
 //!   - context   = b"0x" (matches the existing demo-api `b"0x"` tests)
 //!
+//! 3b — UA UNZR addition (Plan 2026-05-23 Task 1):
+//! The two UNZR variants additionally carry a `subjectDirectoryAttributes`
+//! extension (OID `2.5.29.9`, non-critical) on the holder cert, containing
+//! a single `Attribute { type = OID_UA_UNZR, values = SET OF { PrintableString } }`
+//! where the value is `YYYYMMDD-XXXXC` (8-digit DOB, dash, 5 digits).
+//!   - UA UNZR attribute OID: `1.2.804.2.1.1.1.11.1.4.5.1` (Ukrainian
+//!     `1.2.804.2.1.1.1.11.1.4.*` natural-person attribute arc, slot `.5.1`
+//!     pinned for UNZR — synthetic, no national-PKI clash since this arc
+//!     is reserved for Ukrainian state attributes).
+//!   - DER string type: `PrintableString` (tag `0x13`). The UNZR alphabet
+//!     `[0-9-]` is well within PrintableString; matches the DN's other
+//!     `PrintableString`-tagged attributes for byte-stable anchoring.
+//!   - Adult fixture DOB: `19900115` (born 1990-01-15; 36 years old as of
+//!     2026-05-23 — well over 18).
+//!   - Under-18 fixture DOB: `20160523` (born 2016-05-23; exactly 10 years
+//!     old as of 2026-05-23).
+//!
 //! All cryptographic material is derived deterministically; running the
 //! generator twice produces byte-identical output (verifiable via
-//! `--out` + `diff`).
+//! `diff` against the committed fixtures).
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::Duration;
 
@@ -30,13 +51,15 @@ use cms::cert::{CertificateChoices, IssuerAndSerialNumber};
 use cms::content_info::ContentInfo;
 use cms::signed_data::{EncapsulatedContentInfo, SignerIdentifier};
 use const_oid::db::rfc5912;
-use const_oid::ObjectIdentifier;
+use const_oid::{AssociatedOid, ObjectIdentifier};
 use der::asn1::{OctetString, SetOfVec};
-use der::{Any, Decode, Encode, Tag};
+use der::{Any, Decode, Encode, EncodeValue, FixedTag, Length, Tag, Tagged, Writer};
 use p256::ecdsa::{DerSignature, SigningKey};
 use sha2::{Digest, Sha256};
-use x509_cert::attr::AttributeTypeAndValue;
+use x509_cert::attr::{Attribute, AttributeTypeAndValue};
 use x509_cert::builder::{Builder, CertificateBuilder, Profile};
+use x509_cert::certificate::Certificate;
+use x509_cert::ext::{AsExtension, Extension};
 use x509_cert::name::{Name, RdnSequence, RelativeDistinguishedName};
 use x509_cert::serial_number::SerialNumber;
 use x509_cert::spki::SubjectPublicKeyInfoOwned;
@@ -63,6 +86,72 @@ const OID_ORG: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.4.10");
 const OID_CN: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.4.3");
 // OID 1.2.840.113549.1.7.1 — id-data (CMS encapContentInfo type).
 const OID_DATA: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.7.1");
+
+// ── 3b — UA UNZR attribute OID + SDA extension OID (Plan Task 1) ──────
+/// OID `2.5.29.9` — `id-ce-subjectDirectoryAttributes` (RFC 5280 §4.2.1.8).
+pub const OID_SUBJECT_DIRECTORY_ATTRIBUTES: ObjectIdentifier =
+    ObjectIdentifier::new_unwrap("2.5.29.9");
+
+/// OID `1.2.804.2.1.1.1.11.1.4.5.1` — UA UNZR attribute (pinned).
+///
+/// Lives under the Ukrainian state attribute arc `1.2.804.2.1.1.1.11.1.4.*`.
+/// Slot `.5.1` is pinned for UNZR (Унікальний номер запису в Реєстрі —
+/// unique record number in the Demographic Register). The value is a
+/// `PrintableString` of shape `YYYYMMDD-XXXXC` whose leading 8 digits are
+/// the holder's date of birth in `YYYYMMDD` form.
+pub const OID_UA_UNZR: ObjectIdentifier =
+    ObjectIdentifier::new_unwrap("1.2.804.2.1.1.1.11.1.4.5.1");
+
+/// 3b adult fixture DOB — well over 18 as of 2026-05-23.
+const UNZR_ADULT: &str = "19900115-12345";
+/// 3b under-18 fixture DOB — exactly 10 years old as of 2026-05-23.
+const UNZR_MINOR: &str = "20160523-67890";
+
+// ── SubjectDirectoryAttributes wire shape (RFC 5280 §4.2.1.8) ─────────
+//
+// `x509-cert` 0.2's stock `ext::pkix::SubjectDirectoryAttributes`
+// (`Vec<AttributeTypeAndValue>`) emits each attribute as a single-value
+// `SEQUENCE { OID, value }`, NOT the standard `Attribute { type, SET OF
+// value }`. Real UA QES certs use the proper SET-OF-value `Attribute`
+// shape per RFC 5280, so we define our own newtype here to match.
+//
+//     SubjectDirectoryAttributes ::= SEQUENCE SIZE (1..MAX) OF Attribute
+//     Attribute ::= SEQUENCE { type OBJECT IDENTIFIER, values SET OF ANY }
+#[derive(Clone, Debug)]
+struct SubjectDirAttrs(Vec<Attribute>);
+
+impl EncodeValue for SubjectDirAttrs {
+    fn value_len(&self) -> der::Result<Length> {
+        self.0.value_len()
+    }
+    fn encode_value(&self, w: &mut impl Writer) -> der::Result<()> {
+        self.0.encode_value(w)
+    }
+}
+
+impl FixedTag for SubjectDirAttrs {
+    const TAG: Tag = Tag::Sequence;
+}
+
+impl AssociatedOid for SubjectDirAttrs {
+    const OID: ObjectIdentifier = OID_SUBJECT_DIRECTORY_ATTRIBUTES;
+}
+
+impl AsExtension for SubjectDirAttrs {
+    fn critical(&self, _subject: &Name, _existing: &[Extension]) -> bool {
+        false
+    }
+}
+
+fn build_unzr_attribute(unzr: &str) -> Attribute {
+    let value = Any::new(Tag::PrintableString, unzr.as_bytes().to_vec())
+        .expect("PrintableString-valid UNZR");
+    let values = SetOfVec::try_from(vec![value]).expect("non-empty SET OF AttributeValue");
+    Attribute {
+        oid: OID_UA_UNZR,
+        values,
+    }
+}
 
 fn derive_key(mut seed: [u8; 32]) -> SigningKey {
     loop {
@@ -126,8 +215,191 @@ fn build_issuer_name() -> Name {
     build_subject_name("TestAnchorA Root", "TQSA-00000000-01")
 }
 
+/// Build the holder/leaf cert, optionally with a `subjectDirectoryAttributes`
+/// extension carrying a single UA UNZR attribute (3b adult/minor variants).
+fn build_holder_cert(
+    root_subject: &Name,
+    holder_subject: &Name,
+    signer_pub_spki: &SubjectPublicKeyInfoOwned,
+    root_sk: &SigningKey,
+    validity: &Validity,
+    serial: u32,
+    unzr: Option<&str>,
+) -> Certificate {
+    let leaf_profile = Profile::Leaf {
+        issuer: root_subject.clone(),
+        enable_key_agreement: false,
+        enable_key_encipherment: false,
+        include_subject_key_identifier: false,
+    };
+    let mut builder = CertificateBuilder::new(
+        leaf_profile,
+        SerialNumber::from(serial),
+        validity.clone(),
+        holder_subject.clone(),
+        signer_pub_spki.clone(),
+        root_sk, // signed by root
+    )
+    .expect("signer cert builder");
+
+    if let Some(unzr) = unzr {
+        let sda = SubjectDirAttrs(vec![build_unzr_attribute(unzr)]);
+        builder
+            .add_extension(&sda)
+            .expect("add subjectDirectoryAttributes");
+    }
+
+    builder.build::<DerSignature>().expect("signer cert build")
+}
+
+/// Wrap the holder cert + root cert + binding encap into a CMS SignedData,
+/// write the DER to `out_path`, parse it back via `p7s::build_witness` to
+/// sanity-check, and return the produced bytes.
+fn emit_p7s_fixture(
+    out_path: &Path,
+    holder_cert: &Certificate,
+    root_cert: &Certificate,
+    signer_sk: &SigningKey,
+    encap: &EncapsulatedContentInfo,
+    digest_alg: &x509_cert::spki::AlgorithmIdentifierOwned,
+) -> Vec<u8> {
+    let sid = SignerIdentifier::IssuerAndSerialNumber(IssuerAndSerialNumber {
+        issuer: holder_cert.tbs_certificate.issuer.clone(),
+        serial_number: holder_cert.tbs_certificate.serial_number.clone(),
+    });
+
+    let signer_info_builder =
+        SignerInfoBuilder::new(signer_sk, sid, digest_alg.clone(), encap, None)
+            .expect("signer info builder");
+
+    let mut sd_builder = SignedDataBuilder::new(encap);
+    sd_builder
+        .add_digest_algorithm(digest_alg.clone())
+        .expect("digest alg");
+    // v14 (off-circuit trusted-list redesign): the `certificates` SET
+    // carries BOTH the signer (leaf) cert AND its issuer/root cert —
+    // matching real CAdES p7s files, which embed the chain. The host
+    // parser (`select_signer_and_issuer_pk`) selects the signer via the
+    // SignerInfo's IssuerAndSerialNumber, then finds the issuer cert as
+    // the one whose subject DN equals the signer's issuer DN and reads
+    // `issuer_pk` off its SPKI. Selection is by identity, not position,
+    // so DER SET-OF ordering (which sorts root before signer) is
+    // irrelevant. `SetOfVec` sorts on encode → output stays
+    // byte-deterministic regardless of insertion order.
+    sd_builder
+        .add_certificate(CertificateChoices::Certificate(holder_cert.clone()))
+        .expect("add signer cert");
+    sd_builder
+        .add_certificate(CertificateChoices::Certificate(root_cert.clone()))
+        .expect("add issuer (root) cert");
+    sd_builder
+        .add_signer_info::<SigningKey, DerSignature>(signer_info_builder)
+        .expect("add signer info");
+
+    let content_info: ContentInfo = sd_builder.build().expect("signed data build");
+    let p7s_der = content_info.to_der().expect("encode ContentInfo");
+
+    eprintln!("  p7s output: {} bytes", p7s_der.len());
+
+    fs::write(out_path, &p7s_der).expect("write fixture");
+    eprintln!("  wrote {}", out_path.display());
+
+    eprintln!("  parsing back via build_witness...");
+    match p7s::build_witness(&p7s_der, b"0x") {
+        Ok(witness) => {
+            eprintln!(
+                "  parser ok: signed_content_len={}, cert_tbs_len={}, signed_attrs_len={}",
+                witness.offsets.signed_content_len,
+                witness.offsets.cert_tbs_len,
+                witness.offsets.signed_attrs_len,
+            );
+        }
+        Err(e) => {
+            eprintln!("  parser REJECTED: {e}");
+            std::process::exit(1);
+        }
+    }
+
+    p7s_der
+}
+
+/// Locate the UA UNZR value inside a freshly-emitted p7s, asserting:
+///   - the holder cert carries a `subjectDirectoryAttributes` extension,
+///   - that extension contains an `Attribute` with `oid = OID_UA_UNZR`,
+///   - the attribute value is a `PrintableString`,
+///   - the value's first 8 ASCII chars equal `expected_dob`.
+///
+/// Panics on any failure — this is a generator-side sanity check.
+fn assert_unzr_in_p7s(p7s_der: &[u8], expected_dob: &str) {
+    let ci = ContentInfo::from_der(p7s_der).expect("decode ContentInfo");
+    let sd_any = ci.content;
+    let sd = sd_any
+        .decode_as::<cms::signed_data::SignedData>()
+        .expect("decode SignedData");
+
+    // The holder cert is the one whose subject DN's serialNumber matches
+    // STABLE_ID — distinguishes it from the root in the certificates SET.
+    let certs = sd.certificates.as_ref().expect("certificates SET present");
+    let holder = certs
+        .0
+        .iter()
+        .find_map(|c| match c {
+            CertificateChoices::Certificate(cert) => {
+                let dn = cert.tbs_certificate.subject.to_string();
+                if dn.contains(std::str::from_utf8(STABLE_ID).unwrap()) {
+                    Some(cert)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        })
+        .expect("holder cert with STABLE_ID present");
+
+    let exts = holder
+        .tbs_certificate
+        .extensions
+        .as_ref()
+        .expect("holder cert has extensions");
+    let sda_ext = exts
+        .iter()
+        .find(|e| e.extn_id == OID_SUBJECT_DIRECTORY_ATTRIBUTES)
+        .expect("SDA extension present");
+    let inner = sda_ext.extn_value.as_bytes();
+    // SDA inner DER = SEQUENCE OF Attribute.
+    let attrs: Vec<Attribute> =
+        Vec::<Attribute>::from_der(inner).expect("decode SDA SEQUENCE OF Attribute");
+    let unzr_attr = attrs
+        .iter()
+        .find(|a| a.oid == OID_UA_UNZR)
+        .expect("UA UNZR attribute present");
+    let value_any = unzr_attr
+        .values
+        .iter()
+        .next()
+        .expect("UA UNZR value present");
+    assert_eq!(
+        value_any.tag(),
+        Tag::PrintableString,
+        "UA UNZR value must be PrintableString (tag 0x13)"
+    );
+    let bytes = value_any.value();
+    let s = std::str::from_utf8(bytes).expect("UNZR is ASCII");
+    assert!(
+        s.len() >= 8,
+        "UNZR must be at least 8 chars (YYYYMMDD prefix), got {:?}",
+        s
+    );
+    assert_eq!(
+        &s[..8],
+        expected_dob,
+        "UNZR DOB prefix mismatch (expected {expected_dob}, got {s})"
+    );
+    eprintln!("  UNZR ok: {s} (DOB prefix = {expected_dob})");
+}
+
 fn main() {
-    eprintln!("gen_anchor_a_fixture: building TestAnchorA v12 binding fixture...");
+    eprintln!("gen_anchor_a_fixture: building TestAnchorA fixtures (v16 base + 3b UNZR variants)...");
 
     // ── Keys (deterministic) ──────────────────────────────────────────
     let root_sk = derive_root_key();
@@ -152,7 +424,7 @@ fn main() {
     let not_after = Time::UtcTime(
         UtcTime::from_unix_duration(Duration::from_secs(2_398_377_600)).expect("not_after"),
     );
-    let root_validity = Validity {
+    let validity = Validity {
         not_before,
         not_after,
     };
@@ -160,7 +432,7 @@ fn main() {
     let root_builder = CertificateBuilder::new(
         Profile::Root,
         root_serial,
-        root_validity,
+        validity.clone(),
         root_subject.clone(),
         root_pub_spki.clone(),
         &root_sk,
@@ -170,31 +442,11 @@ fn main() {
         .build::<DerSignature>()
         .expect("root cert build");
 
-    // ── Signer cert (chained to root) ────────────────────────────────
+    // ── Holder DN — shared across all 3 fixtures ─────────────────────
     let holder_subject = build_subject_name(
         "TestAnchorA Holder",
         std::str::from_utf8(STABLE_ID).unwrap(),
     );
-    let signer_validity = root_validity.clone();
-    let signer_serial = SerialNumber::from(2u32);
-    let leaf_profile = Profile::Leaf {
-        issuer: root_subject,
-        enable_key_agreement: false,
-        enable_key_encipherment: false,
-        include_subject_key_identifier: false,
-    };
-    let signer_builder = CertificateBuilder::new(
-        leaf_profile,
-        signer_serial,
-        signer_validity,
-        holder_subject,
-        signer_pub_spki,
-        &root_sk, // signed by root
-    )
-    .expect("signer cert builder");
-    let signer_cert = signer_builder
-        .build::<DerSignature>()
-        .expect("signer cert build");
 
     // ── Binding JSON ──────────────────────────────────────────────────
     // v15 (combined schema migration): the holder `pk` JSON field is
@@ -228,7 +480,7 @@ fn main() {
         "binding JSON exceeds MAX_SIGNED_CONTENT_RAW"
     );
 
-    // ── Encapsulated content + SignedData ────────────────────────────
+    // ── Encapsulated content (shared across all 3 fixtures) ──────────
     let econtent_octets = OctetString::new(binding_bytes).unwrap();
     let econtent_any = Any::from_der(&econtent_octets.to_der().unwrap()).unwrap();
     let encap = EncapsulatedContentInfo {
@@ -236,55 +488,15 @@ fn main() {
         econtent: Some(econtent_any),
     };
 
-    let sid = SignerIdentifier::IssuerAndSerialNumber(IssuerAndSerialNumber {
-        issuer: signer_cert.tbs_certificate.issuer.clone(),
-        serial_number: signer_cert.tbs_certificate.serial_number.clone(),
-    });
-
     let digest_alg = x509_cert::spki::AlgorithmIdentifierOwned {
         oid: rfc5912::ID_SHA_256,
         parameters: None,
     };
 
-    // No signing-time attribute (it would call SystemTime::now() and
-    // break determinism). The builder's `finalize` adds messageDigest
-    // + contentType automatically; that's enough to populate the
-    // signedAttrs SET.
-    let signer_info_builder =
-        SignerInfoBuilder::new(&signer_sk, sid, digest_alg.clone(), &encap, None)
-            .expect("signer info builder");
-
-    let mut sd_builder = SignedDataBuilder::new(&encap);
-    sd_builder
-        .add_digest_algorithm(digest_alg)
-        .expect("digest alg");
-    // v14 (off-circuit trusted-list redesign): the `certificates` SET
-    // carries BOTH the signer (leaf) cert AND its issuer/root cert —
-    // matching real CAdES p7s files, which embed the chain. The host
-    // parser (`select_signer_and_issuer_pk`) selects the signer via the
-    // SignerInfo's IssuerAndSerialNumber, then finds the issuer cert as
-    // the one whose subject DN equals the signer's issuer DN and reads
-    // `issuer_pk` off its SPKI. Selection is by identity, not position,
-    // so DER SET-OF ordering (which sorts root before signer) is
-    // irrelevant. `SetOfVec` sorts on encode → output stays
-    // byte-deterministic regardless of insertion order.
-    sd_builder
-        .add_certificate(CertificateChoices::Certificate(signer_cert.clone()))
-        .expect("add signer cert");
-    sd_builder
-        .add_certificate(CertificateChoices::Certificate(root_cert.clone()))
-        .expect("add issuer (root) cert");
-    sd_builder
-        .add_signer_info::<SigningKey, DerSignature>(signer_info_builder)
-        .expect("add signer info");
-
-    let content_info: ContentInfo = sd_builder.build().expect("signed data build");
-    let p7s_der = content_info.to_der().expect("encode ContentInfo");
-
-    eprintln!("  p7s output: {} bytes", p7s_der.len());
-
-    // ── Write to disk first (so we can inspect even if parse fails) ──
-    let out_path = std::env::args()
+    // ── Resolve output directory ─────────────────────────────────────
+    // CLI arg (if given) overrides the v16 fixture path; the UNZR
+    // fixtures + root.der are always emitted alongside it (same dir).
+    let v16_out_path = std::env::args()
         .nth(1)
         .map(PathBuf::from)
         .unwrap_or_else(|| {
@@ -293,38 +505,84 @@ fn main() {
                 .join("fixtures")
                 .join("testanchor-a-binding.qkb.p7s")
         });
-    fs::write(&out_path, &p7s_der).expect("write fixture");
-    eprintln!("  wrote {}", out_path.display());
+    let out_dir = v16_out_path
+        .parent()
+        .expect("v16 out path has a parent dir")
+        .to_path_buf();
 
-    // ── Also emit the standalone root cert DER ───────────────────────
-    // The v14 off-circuit trusted-list check (apps/api, Task #6) seeds
-    // its trusted store with X.509 CA certs. The TestAnchorA root is
-    // already embedded in the p7s `certificates` SET; emitting it as a
-    // standalone DER here — from the SAME deterministic generator — keeps
-    // the trusted-store seed and the fixture in lockstep (no drift).
-    // Written next to the p7s output.
+    // ── Fixture 1: v16/v17 base (no SDA, signer serial = 2) ──────────
+    eprintln!("\n[1/3] v16 base — {}", v16_out_path.display());
+    let v16_holder = build_holder_cert(
+        &root_subject,
+        &holder_subject,
+        &signer_pub_spki,
+        &root_sk,
+        &validity,
+        2u32,
+        None,
+    );
+    let _ = emit_p7s_fixture(
+        &v16_out_path,
+        &v16_holder,
+        &root_cert,
+        &signer_sk,
+        &encap,
+        &digest_alg,
+    );
+
+    // ── Standalone root cert DER (used by apps/api trusted-store seed) ─
     let root_der = root_cert.to_der().expect("encode root cert DER");
-    let root_der_path = out_path.with_file_name("testanchor-a-root.der");
+    let root_der_path = v16_out_path.with_file_name("testanchor-a-root.der");
     fs::write(&root_der_path, &root_der).expect("write root cert DER");
-    eprintln!("  wrote {} ({} bytes)", root_der_path.display(), root_der.len());
+    eprintln!(
+        "  wrote {} ({} bytes)",
+        root_der_path.display(),
+        root_der.len()
+    );
 
-    // ── Cross-check via the production parser ────────────────────────
-    // Sanity-check that the produced fixture parses end-to-end. Any
-    // parser error here means the generator drifted out of sync with
-    // the parser's expected CMS / DN shape.
-    eprintln!("  parsing back via build_witness...");
-    match p7s::build_witness(&p7s_der, b"0x") {
-        Ok(witness) => {
-            eprintln!(
-                "  parser ok: signed_content_len={}, cert_tbs_len={}, signed_attrs_len={}",
-                witness.offsets.signed_content_len,
-                witness.offsets.cert_tbs_len,
-                witness.offsets.signed_attrs_len,
-            );
-        }
-        Err(e) => {
-            eprintln!("  parser REJECTED: {e}");
-            std::process::exit(1);
-        }
-    }
+    // ── Fixture 2: 3b adult UNZR (signer serial = 3) ─────────────────
+    let adult_out = out_dir.join("testanchor-unzr-adult.qkb.p7s");
+    eprintln!("\n[2/3] 3b adult — {} (UNZR={UNZR_ADULT})", adult_out.display());
+    let adult_holder = build_holder_cert(
+        &root_subject,
+        &holder_subject,
+        &signer_pub_spki,
+        &root_sk,
+        &validity,
+        3u32,
+        Some(UNZR_ADULT),
+    );
+    let adult_p7s = emit_p7s_fixture(
+        &adult_out,
+        &adult_holder,
+        &root_cert,
+        &signer_sk,
+        &encap,
+        &digest_alg,
+    );
+    assert_unzr_in_p7s(&adult_p7s, "19900115");
+
+    // ── Fixture 3: 3b under-18 UNZR (signer serial = 4) ──────────────
+    let minor_out = out_dir.join("testanchor-unzr-minor.qkb.p7s");
+    eprintln!("\n[3/3] 3b minor — {} (UNZR={UNZR_MINOR})", minor_out.display());
+    let minor_holder = build_holder_cert(
+        &root_subject,
+        &holder_subject,
+        &signer_pub_spki,
+        &root_sk,
+        &validity,
+        4u32,
+        Some(UNZR_MINOR),
+    );
+    let minor_p7s = emit_p7s_fixture(
+        &minor_out,
+        &minor_holder,
+        &root_cert,
+        &signer_sk,
+        &encap,
+        &digest_alg,
+    );
+    assert_unzr_in_p7s(&minor_p7s, "20160523");
+
+    eprintln!("\nall fixtures written.");
 }
