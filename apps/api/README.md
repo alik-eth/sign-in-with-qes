@@ -137,6 +137,11 @@ per-relying-party pseudonymous `sub`), `authorization_codes`,
 > **2b → 3a is a hard fork too.** 3a adds the `relying_parties.mode`
 > column (`regular` / `privacy` verification mode) — for the same reason,
 > a stale 2b database file must be **deleted**.
+>
+> **3a → 3b is a hard fork too.** 3b adds the
+> `relying_parties.require_adulthood` column (the Proof-of-Adulthood
+> per-client toggle) — for the same reason, a stale 3a database file must
+> be **deleted**.
 
 ## Run
 
@@ -156,6 +161,7 @@ cargo test -p siwq-api         # unit + integration tests (real verifier + fixtu
 | `SIWQ_WEB_DIST` | `apps/web/dist` | Filesystem path to the built `@siwq/web` bundle — served at `/authorize` (`index.html`) and `/assets/`. A missing bundle falls back to a minimal built-in login page. |
 | `SIWQ_DASHBOARD_DIST` | `apps/dashboard/dist` | Filesystem path to the built `@siwq/dashboard` bundle — the RP operator console, served at `/dashboard`. |
 | `SIWQ_ADMIN_EMAILS` | — | Comma-separated operator emails granted admin rights (approve/reject relying parties). Empty if unset. |
+| `SIWQ_ADULTHOOD_COUNTRIES` | `UA` | Comma-separated ISO-3166 alpha-2 country codes for which this deployment has a Proof-of-Adulthood DOB extraction implementation. Entries are trimmed, uppercased and deduplicated. A `require_adulthood` client only accepts certificates whose issuer country is in this set. |
 | `SIWQ_OIDC_ISSUER` | `http://localhost:8787` | OIDC issuer URL — `iss` claim / discovery base |
 | `SIWQ_OIDC_PEPPER` | — | **Required.** base64 of the 32-byte HMAC pepper for `account_key` derivation. Startup fails if unset. |
 | `SIWQ_OIDC_SIGNING_KEY` | — | **Required.** Filesystem path to a PKCS#8 PEM EC P-256 private key that signs ES256 ID tokens. Startup fails if unset or unreadable. |

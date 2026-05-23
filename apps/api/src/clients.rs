@@ -101,6 +101,11 @@ pub struct RelyingParty {
     /// Verification mode — `Regular` or `Privacy`. Set at creation and
     /// immutable thereafter.
     pub mode: ClientMode,
+    /// Proof-of-Adulthood toggle (3b) — when `true`, this client only
+    /// accepts proofs that additionally attest `age_over_18`. Orthogonal
+    /// to `mode` (a privacy-mode client can also require adulthood). Set
+    /// at creation and immutable thereafter.
+    pub require_adulthood: bool,
 }
 
 impl RelyingParty {
@@ -122,6 +127,12 @@ impl RelyingParty {
     pub fn is_privacy(&self) -> bool {
         self.mode == ClientMode::Privacy
     }
+
+    /// Whether this client requires the Proof-of-Adulthood attestation —
+    /// proofs without an `age_over_18` claim must be refused.
+    pub fn requires_adulthood(&self) -> bool {
+        self.require_adulthood
+    }
 }
 
 /// Look up a relying party by `client_id`.
@@ -139,9 +150,11 @@ pub async fn get_client(
         Option<String>,
         Option<String>,
         String,
+        bool,
     )> = sqlx::query_as(
         "SELECT client_id, client_name, redirect_uris, client_secret,
-                status, operator_email, logo_uri, rejection_reason, mode
+                status, operator_email, logo_uri, rejection_reason, mode,
+                require_adulthood
          FROM relying_parties WHERE client_id = ?",
     )
     .bind(client_id)
@@ -158,6 +171,7 @@ pub async fn get_client(
         logo_uri,
         rejection_reason,
         mode,
+        require_adulthood,
     )) = row
     else {
         return Ok(None);
@@ -177,6 +191,7 @@ pub async fn get_client(
         logo_uri,
         rejection_reason,
         mode: ClientMode::parse(&mode)?,
+        require_adulthood,
     }))
 }
 

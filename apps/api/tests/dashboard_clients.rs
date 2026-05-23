@@ -521,3 +521,224 @@ async fn create_client_rejects_an_invalid_mode() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
+
+// ---------------------------------------------------------------------------
+// Proof-of-Adulthood require_adulthood — 3b Task 5.
+// ---------------------------------------------------------------------------
+
+/// Creating a client with `require_adulthood:true` records it, the create-view
+/// surfaces it, and `requires_adulthood()` reflects it.
+#[tokio::test]
+async fn create_client_with_require_adulthood_records_it() {
+    let (router, db) = harness().await;
+    let cookie = operator_cookie(&db, "op-a@idp.test").await;
+
+    let (status, body) = create_client_raw(
+        &router,
+        &cookie,
+        json!({
+            "client_name": "Adult RP",
+            "redirect_uris": ["https://rp.test/cb"],
+            "confidential": false,
+            "require_adulthood": true,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let client_id = body["client_id"].as_str().expect("a client_id");
+
+    let raw: bool =
+        sqlx::query_scalar("SELECT require_adulthood FROM relying_parties WHERE client_id = ?")
+            .bind(client_id)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert!(raw, "require_adulthood column is set");
+
+    let rp = clients::get_client(&db, client_id)
+        .await
+        .unwrap()
+        .expect("the client exists");
+    assert!(
+        rp.requires_adulthood(),
+        "requires_adulthood() is true for an adulthood client",
+    );
+}
+
+/// Omitting `require_adulthood` defaults the client to `false`.
+#[tokio::test]
+async fn create_client_defaults_require_adulthood_to_false() {
+    let (router, db) = harness().await;
+    let cookie = operator_cookie(&db, "op-a@idp.test").await;
+
+    let (status, body) = create_client_raw(
+        &router,
+        &cookie,
+        json!({
+            "client_name": "Plain RP",
+            "redirect_uris": ["https://rp.test/cb"],
+            "confidential": false,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let client_id = body["client_id"].as_str().expect("a client_id");
+
+    let raw: bool =
+        sqlx::query_scalar("SELECT require_adulthood FROM relying_parties WHERE client_id = ?")
+            .bind(client_id)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert!(!raw, "require_adulthood defaults to false");
+
+    let rp = clients::get_client(&db, client_id)
+        .await
+        .unwrap()
+        .expect("the client exists");
+    assert!(
+        !rp.requires_adulthood(),
+        "requires_adulthood() is false for a plain client",
+    );
+}
+
+/// `require_adulthood` is **immutable** — `PATCH` ignores it (the field is
+/// not on the edit body), and a sensitive edit that reverts the client to
+/// `pending` still preserves the original `require_adulthood` value.
+#[tokio::test]
+async fn require_adulthood_is_immutable_through_patch() {
+    let (router, db) = harness().await;
+    let cookie = operator_cookie(&db, "op-a@idp.test").await;
+
+    let (_, body) = create_client_raw(
+        &router,
+        &cookie,
+        json!({
+            "client_name": "Adult RP",
+            "redirect_uris": ["https://rp.test/cb"],
+            "confidential": false,
+            "require_adulthood": true,
+        }),
+    )
+    .await;
+    let client_id = body["client_id"].as_str().unwrap().to_string();
+
+    // A PATCH that tries to flip require_adulthood is silently ignored —
+    // it is not on the edit body's serde shape.
+    let resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/dashboard/api/clients/{client_id}"))
+                .header("cookie", &cookie)
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "client_name": "Renamed Adult RP",
+                        "require_adulthood": false,
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let still: bool =
+        sqlx::query_scalar("SELECT require_adulthood FROM relying_parties WHERE client_id = ?")
+            .bind(&client_id)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert!(still, "require_adulthood survived the PATCH");
+}
+
+/// The dashboard client view surfaces `require_adulthood` so the operator
+/// console can render the adulthood badge.
+#[tokio::test]
+async fn list_view_exposes_require_adulthood() {
+    let (router, db) = harness().await;
+    let cookie = operator_cookie(&db, "op-a@idp.test").await;
+
+    create_client_raw(
+        &router,
+        &cookie,
+        json!({
+            "client_name": "Adult RP",
+            "redirect_uris": ["https://rp.test/cb"],
+            "confidential": false,
+            "require_adulthood": true,
+        }),
+    )
+    .await;
+
+    let resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/dashboard/api/clients")
+                .header("cookie", &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = json_body(resp).await;
+    let entry = body
+        .as_array()
+        .expect("a JSON array")
+        .iter()
+        .find(|c| c["client_name"] == "Adult RP")
+        .expect("the adulthood client appears in the list");
+    assert_eq!(
+        entry["require_adulthood"], true,
+        "the client view exposes require_adulthood",
+    );
+}
+
+/// The admin pending-queue view surfaces `require_adulthood` so an admin
+/// reviewer can see at a glance which clients are gated on adulthood.
+#[tokio::test]
+async fn admin_pending_view_exposes_require_adulthood() {
+    let (router, db) = harness().await;
+    let cookie = operator_cookie(&db, "op-a@idp.test").await;
+    create_client_raw(
+        &router,
+        &cookie,
+        json!({
+            "client_name": "Adult Pending RP",
+            "redirect_uris": ["https://rp.test/cb"],
+            "confidential": false,
+            "require_adulthood": true,
+        }),
+    )
+    .await;
+
+    let admin = operator_cookie(&db, "admin@test").await;
+    let resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/dashboard/api/admin/pending")
+                .header("cookie", &admin)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = json_body(resp).await;
+    let entry = body
+        .as_array()
+        .expect("a JSON array")
+        .iter()
+        .find(|c| c["client_name"] == "Adult Pending RP")
+        .expect("the adulthood client is in the pending queue");
+    assert_eq!(
+        entry["require_adulthood"], true,
+        "the admin view exposes require_adulthood",
+    );
+}

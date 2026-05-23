@@ -27,6 +27,10 @@ use sqlx::SqlitePool;
 ///
 /// 3a adds the `relying_parties.mode` column — for the same reason, 2b→3a
 /// is a hard fork too: a stale 2b database file must be **deleted**.
+///
+/// 3b adds the `relying_parties.require_adulthood` column (the Proof of
+/// Adulthood per-client toggle). For the same reason, 3a→3b is a hard fork
+/// too: a stale 3a database file must be **deleted**, not migrated.
 const MIGRATIONS: &[&str] = &[
     // Issued, single-use authentication challenges. The QES proof inside
     // the OIDC `/authorize` flow still binds a fresh nonce + context.
@@ -44,18 +48,21 @@ const MIGRATIONS: &[&str] = &[
     // 2b: an RP is self-registered by an operator and starts `pending` —
     // only an `approved` RP may run the `/authorize` flow. 3a: `mode`
     // selects the verification mode — `regular` (enroll_nullifier /
-    // uniqueness / account) or `privacy` (personhood-only).
+    // uniqueness / account) or `privacy` (personhood-only). 3b:
+    // `require_adulthood` is the orthogonal Proof-of-Adulthood toggle,
+    // immutable after creation.
     "CREATE TABLE IF NOT EXISTS relying_parties (
-        client_id        TEXT PRIMARY KEY,
-        client_name      TEXT NOT NULL,
-        redirect_uris    TEXT NOT NULL,
-        client_secret    TEXT,
-        created_at       TEXT NOT NULL,
-        status           TEXT NOT NULL DEFAULT 'pending',   -- pending | approved | rejected
-        operator_email   TEXT,
-        logo_uri         TEXT,
-        rejection_reason TEXT,
-        mode             TEXT NOT NULL DEFAULT 'regular'    -- regular | privacy
+        client_id         TEXT    PRIMARY KEY,
+        client_name       TEXT    NOT NULL,
+        redirect_uris     TEXT    NOT NULL,
+        client_secret     TEXT,
+        created_at        TEXT    NOT NULL,
+        status            TEXT    NOT NULL DEFAULT 'pending',   -- pending | approved | rejected
+        operator_email    TEXT,
+        logo_uri          TEXT,
+        rejection_reason  TEXT,
+        mode              TEXT    NOT NULL DEFAULT 'regular',   -- regular | privacy
+        require_adulthood BOOLEAN NOT NULL DEFAULT 0
     )",
     // One row per human. `account_key` = HMAC-SHA256(pepper, enroll_nullifier)
     // — the raw enroll_nullifier is never stored. The "1 human = 1 account"

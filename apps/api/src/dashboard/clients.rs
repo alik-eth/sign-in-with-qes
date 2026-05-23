@@ -24,7 +24,7 @@ use crate::util;
 
 /// Columns selected for a client view: `client_id`, `client_name`,
 /// `redirect_uris` (JSON text), `status`, `logo_uri`, `rejection_reason`,
-/// whether a `client_secret` is set, and `mode`.
+/// whether a `client_secret` is set, `mode`, and `require_adulthood`.
 type ClientRow = (
     String,
     String,
@@ -34,6 +34,7 @@ type ClientRow = (
     Option<String>,
     bool,
     String,
+    bool,
 );
 
 /// One relying party owned by an operator, as fetched for the dashboard.
@@ -46,6 +47,7 @@ struct OwnedClient {
     rejection_reason: Option<String>,
     confidential: bool,
     mode: ClientMode,
+    require_adulthood: bool,
 }
 
 impl OwnedClient {
@@ -59,6 +61,7 @@ impl OwnedClient {
             rejection_reason,
             confidential,
             mode,
+            require_adulthood,
         ) = row;
         Ok(OwnedClient {
             client_id,
@@ -69,6 +72,7 @@ impl OwnedClient {
             rejection_reason,
             confidential,
             mode: ClientMode::parse(&mode)?,
+            require_adulthood,
         })
     }
 
@@ -87,13 +91,15 @@ impl OwnedClient {
             "rejection_reason": self.rejection_reason,
             "confidential": self.confidential,
             "mode": self.mode.as_str(),
+            "require_adulthood": self.require_adulthood,
         }))
     }
 }
 
-/// The eight view columns, in `OwnedClient::from_row` order.
+/// The nine view columns, in `OwnedClient::from_row` order.
 const CLIENT_COLUMNS: &str = "client_id, client_name, redirect_uris, status,
-     logo_uri, rejection_reason, client_secret IS NOT NULL, mode";
+     logo_uri, rejection_reason, client_secret IS NOT NULL, mode,
+     require_adulthood";
 
 /// Fetch one client the operator owns, or `404` if it does not exist or
 /// belongs to someone else — the per-operator ownership boundary.
@@ -129,6 +135,11 @@ pub struct CreateBody {
     /// Verification mode — `"regular"` (default) or `"privacy"`. Set once
     /// at creation; the edit handler does not accept it (immutable).
     mode: Option<String>,
+    /// Proof-of-Adulthood toggle (3b) — `true` ⇒ the client only accepts
+    /// proofs with an `age_over_18` attestation. Default `false`. Set
+    /// once at creation; the edit handler does not accept it (immutable).
+    #[serde(default)]
+    require_adulthood: bool,
 }
 
 /// `POST /dashboard/api/clients` — register a new client, owned by the
@@ -158,8 +169,9 @@ pub async fn create(
     sqlx::query(
         "INSERT INTO relying_parties
             (client_id, client_name, redirect_uris, client_secret, created_at,
-             status, operator_email, logo_uri, rejection_reason, mode)
-         VALUES (?, ?, ?, ?, datetime('now'), 'pending', ?, NULL, NULL, ?)",
+             status, operator_email, logo_uri, rejection_reason, mode,
+             require_adulthood)
+         VALUES (?, ?, ?, ?, datetime('now'), 'pending', ?, NULL, NULL, ?, ?)",
     )
     .bind(&client_id)
     .bind(&body.client_name)
@@ -167,6 +179,7 @@ pub async fn create(
     .bind(&client_secret)
     .bind(&operator.0)
     .bind(mode.as_str())
+    .bind(body.require_adulthood)
     .execute(&state.db)
     .await?;
 

@@ -1,5 +1,7 @@
 //! Runtime configuration, sourced from environment variables.
 
+use std::collections::HashSet;
+
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 
@@ -25,6 +27,13 @@ pub struct Config {
     /// operator whose email is in this list may approve/reject relying
     /// parties; empty if unset.
     pub admin_emails: Vec<String>,
+    /// Issuer-country codes (uppercase ISO-3166 alpha-2) for which this
+    /// deployment has a Proof-of-Adulthood DOB extraction implementation,
+    /// parsed from `SIWQ_ADULTHOOD_COUNTRIES` (comma-separated). Default
+    /// `{"UA"}` — only Ukraine's UNZR-based DOB extraction is implemented
+    /// in 3b. A privacy- or regular-mode client with `require_adulthood`
+    /// only accepts certificates whose issuer country is in this set.
+    pub adulthood_countries: HashSet<String>,
     /// Dev mode — `/auth/challenge` issues a fixed, fixture-bound challenge
     /// so a pre-signed test `.p7s` passes the freshness check. NEVER enable
     /// in production: anti-replay freshness is effectively disabled, and the
@@ -89,6 +98,10 @@ impl Config {
             web_dist: env_or("SIWQ_WEB_DIST", "apps/web/dist"),
             dashboard_dist: env_or("SIWQ_DASHBOARD_DIST", "apps/dashboard/dist"),
             admin_emails: parse_admin_emails(&env_or("SIWQ_ADMIN_EMAILS", "")),
+            adulthood_countries: parse_adulthood_countries(&env_or(
+                "SIWQ_ADULTHOOD_COUNTRIES",
+                "UA",
+            )),
             dev_mode,
             dev_nonce,
             dev_context,
@@ -108,6 +121,7 @@ impl Config {
             web_dist: "apps/web/dist".into(),
             dashboard_dist: "apps/dashboard/dist".into(),
             admin_emails: vec!["admin@test".into()],
+            adulthood_countries: HashSet::from(["UA".to_string()]),
             dev_mode: false,
             dev_nonce: None,
             dev_context: None,
@@ -139,9 +153,21 @@ fn parse_admin_emails(raw: &str) -> Vec<String> {
         .collect()
 }
 
+/// Parse a comma-separated `SIWQ_ADULTHOOD_COUNTRIES` value into a set of
+/// uppercase ISO-3166 alpha-2 country codes — each entry trimmed and
+/// upper-cased, blank entries (stray/trailing commas) dropped.
+fn parse_adulthood_countries(raw: &str) -> HashSet<String> {
+    raw.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_uppercase)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::parse_admin_emails;
+    use super::{parse_admin_emails, parse_adulthood_countries};
+    use std::collections::HashSet;
 
     #[test]
     fn admin_emails_split_on_commas_and_trim_each() {
@@ -168,6 +194,39 @@ mod tests {
         assert_eq!(
             parse_admin_emails("admin@idp.test,,ops@idp.test,"),
             vec!["admin@idp.test".to_string(), "ops@idp.test".to_string()],
+        );
+    }
+
+    #[test]
+    fn adulthood_countries_uppercase_each_entry() {
+        assert_eq!(
+            parse_adulthood_countries("ua, pl,  de"),
+            HashSet::from(["UA".to_string(), "PL".to_string(), "DE".to_string()]),
+        );
+    }
+
+    #[test]
+    fn adulthood_countries_is_empty_for_blank_or_whitespace_input() {
+        assert!(parse_adulthood_countries("").is_empty());
+        assert!(parse_adulthood_countries("   ").is_empty());
+        // Stray / trailing commas must not yield empty-string entries.
+        assert!(parse_adulthood_countries(" , ,  ").is_empty());
+    }
+
+    #[test]
+    fn adulthood_countries_drops_empty_entries_between_commas() {
+        assert_eq!(
+            parse_adulthood_countries("UA,,PL,"),
+            HashSet::from(["UA".to_string(), "PL".to_string()]),
+        );
+    }
+
+    #[test]
+    fn adulthood_countries_deduplicates_repeated_codes() {
+        // A set drops the duplicate even when one entry is lower-case.
+        assert_eq!(
+            parse_adulthood_countries("UA, ua,UA"),
+            HashSet::from(["UA".to_string()]),
         );
     }
 }
