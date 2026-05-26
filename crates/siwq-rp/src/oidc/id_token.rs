@@ -58,6 +58,10 @@ pub fn validate(
     if data.claims.nonce != expected_nonce {
         return Err(OidcError::IdToken("nonce mismatch".into()));
     }
+    const IAT_SKEW_SECS: i64 = 60;
+    if data.claims.iat > now_unix + IAT_SKEW_SECS {
+        return Err(OidcError::IdToken("iat in the future".into()));
+    }
     if now_unix >= data.claims.exp {
         return Err(OidcError::IdToken("token expired".into()));
     }
@@ -160,6 +164,23 @@ mod tests {
             1_700_000_001
         )
         .is_err());
+    }
+
+    #[test]
+    fn validate_rejects_iat_in_the_future() {
+        let mut c = fresh_claims();
+        c.iat = 1_700_010_000;
+        let tok = mint(&c);
+        let err = validate(
+            &tok,
+            &fixture_jwks(),
+            "https://idp.example",
+            "client-1",
+            "n-1",
+            1_700_000_001,
+        )
+        .unwrap_err();
+        assert!(matches!(err, OidcError::IdToken(_)));
     }
 
     #[test]
