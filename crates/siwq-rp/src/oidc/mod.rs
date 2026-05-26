@@ -1,0 +1,97 @@
+//! OIDC RP client against our IdP.
+
+pub mod discovery;
+pub mod flow;
+pub mod id_token;
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, thiserror::Error)]
+pub enum OidcError {
+    #[error("http error: {0}")]
+    Http(String),
+    #[error("discovery parse error: {0}")]
+    Discovery(String),
+    #[error("token endpoint rejected: {0}")]
+    TokenEndpoint(String),
+    #[error("id token invalid: {0}")]
+    IdToken(String),
+    #[error("jwks fetch error: {0}")]
+    Jwks(String),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiscoveryDoc {
+    pub issuer: String,
+    pub authorization_endpoint: String,
+    pub token_endpoint: String,
+    pub jwks_uri: String,
+    #[serde(default)]
+    pub id_token_signing_alg_values_supported: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct AuthUrlRequest<'a> {
+    pub client_id: &'a str,
+    pub redirect_uri: &'a str,
+    pub state: &'a str,
+    pub nonce: &'a str,
+    pub code_challenge: &'a str,
+}
+
+#[derive(Debug, Clone)]
+pub struct PkcePair {
+    pub verifier: String,
+    pub challenge: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct TokenResponse {
+    pub id_token: String,
+    pub access_token: Option<String>,
+    pub expires_in: Option<i64>,
+}
+
+pub struct OidcRpClient {
+    http: reqwest::Client,
+    pub discovery: DiscoveryDoc,
+    jwks_cache: tokio::sync::RwLock<Option<jsonwebtoken::jwk::JwkSet>>,
+}
+
+impl OidcRpClient {
+    pub async fn from_base_url(base: &url::Url) -> Result<Self, OidcError> {
+        discovery::fetch(base).await.map(|d| Self {
+            http: reqwest::Client::new(),
+            discovery: d,
+            jwks_cache: Default::default(),
+        })
+    }
+
+    pub fn new_pkce(&self) -> PkcePair {
+        flow::new_pkce()
+    }
+
+    pub fn auth_url(&self, req: &AuthUrlRequest<'_>) -> Result<String, OidcError> {
+        flow::auth_url(&self.discovery, req)
+    }
+
+    pub async fn exchange_code(
+        &self,
+        client_id: &str,
+        client_secret: &str,
+        redirect_uri: &str,
+        code: &str,
+        code_verifier: &str,
+    ) -> Result<TokenResponse, OidcError> {
+        flow::exchange_code(
+            &self.http,
+            &self.discovery,
+            client_id,
+            client_secret,
+            redirect_uri,
+            code,
+            code_verifier,
+        )
+        .await
+    }
+}
