@@ -177,7 +177,15 @@ impl BotCore {
         code: &str,
     ) -> Result<VerifyOutcome, BotCoreError> {
         // HMAC check is necessary but not sufficient; the storage row is canonical.
-        let _body = state::verify(&self.cfg.runtime.secret_key, state_token)?;
+        let body = state::verify(&self.cfg.runtime.secret_key, state_token)?;
+        // Defense-in-depth: reject cross-install state tokens BEFORE consuming
+        // the pending row, so a leaked state token for install A cannot be used
+        // to burn its pending row by replaying it against install B's callback.
+        if InstallId(body.install_id) != install_id {
+            return Err(BotCoreError::IdpRejected {
+                kind: "state install mismatch".into(),
+            });
+        }
         let pending = self
             .storage
             .consume_pending(state_token)
@@ -502,5 +510,17 @@ mod tests {
             }
             other => panic!("expected IdpRejected, got {other:?}"),
         }
+
+        // Defense-in-depth: the pending row for install_a MUST NOT have been
+        // burned by the cross-install callback. We verify by consuming it
+        // directly via storage — should return Some(row) on first call.
+        let surviving = storage
+            .consume_pending(&state_token)
+            .await
+            .unwrap();
+        assert!(
+            surviving.is_some(),
+            "pending row was burned by cross-install callback (DoS amplification)"
+        );
     }
 }
