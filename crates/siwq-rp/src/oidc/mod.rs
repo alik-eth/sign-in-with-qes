@@ -55,8 +55,6 @@ pub struct TokenResponse {
 pub struct OidcRpClient {
     http: reqwest::Client,
     pub discovery: DiscoveryDoc,
-    // Used by Task 6 (id_token::validate JWKS lookup).
-    #[allow(dead_code)]
     jwks_cache: tokio::sync::RwLock<Option<jsonwebtoken::jwk::JwkSet>>,
 }
 
@@ -100,5 +98,22 @@ impl OidcRpClient {
             code_verifier,
         )
         .await
+    }
+
+    /// Return the IdP's JWKS, fetching once and caching for the client's
+    /// lifetime. `JwkSet` is small, so we clone on read.
+    pub async fn jwks(&self) -> Result<jsonwebtoken::jwk::JwkSet, OidcError> {
+        // Read-lock fast path.
+        if let Some(jwks) = self.jwks_cache.read().await.as_ref() {
+            return Ok(jwks.clone());
+        }
+        // Write-lock slow path: re-check under exclusive lock, then fetch.
+        let mut guard = self.jwks_cache.write().await;
+        if let Some(jwks) = guard.as_ref() {
+            return Ok(jwks.clone());
+        }
+        let fetched = id_token::fetch_jwks(&self.http, &self.discovery.jwks_uri).await?;
+        *guard = Some(fetched.clone());
+        Ok(fetched)
     }
 }
