@@ -5,7 +5,7 @@ use crate::platform::Platform;
 use std::str::FromStr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions, SqliteRow};
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteRow};
 use sqlx::{Row, SqlitePool};
 
 const SCHEMA: &[&str] = &[
@@ -53,6 +53,7 @@ impl SqliteStorage {
             .map_err(|e| StorageError::Backend(e.to_string()))?
             .create_if_missing(true)
             .foreign_keys(true)
+            .journal_mode(SqliteJournalMode::Wal)
             .busy_timeout(Duration::from_secs(5));
         // Mirrors apps/api/src/db.rs:159 — a single connection keeps the
         // SQLite writer serialized.
@@ -68,6 +69,7 @@ impl SqliteStorage {
 
     /// Open an in-memory SQLite database (single shared connection for the
     /// pool's lifetime).
+    /// In-memory mode pins the pool to a single connection because each SQLite in-memory connection owns a private DB.
     pub async fn open_in_memory() -> Result<Self, StorageError> {
         let options = SqliteConnectOptions::new()
             .in_memory(true)
@@ -275,7 +277,7 @@ impl Storage for SqliteStorage {
     }
 
     async fn insert_pending(&self, p: PendingVerification) -> Result<(), StorageError> {
-        sqlx::query(
+        let res = sqlx::query(
             "INSERT INTO pending_verifications (
                 state_token, install_id, chat_user_id, pkce_verifier,
                 oidc_nonce, expires_at, consumed
@@ -289,9 +291,22 @@ impl Storage for SqliteStorage {
         .bind(p.expires_at)
         .bind(if p.consumed { 1i64 } else { 0i64 })
         .execute(&self.pool)
-        .await
-        .map_err(|e| StorageError::Backend(e.to_string()))?;
-        Ok(())
+        .await;
+        match res {
+            Ok(_) => Ok(()),
+            Err(sqlx::Error::Database(db_err)) => {
+                // SQLITE_CONSTRAINT_PRIMARYKEY = 1555, SQLITE_CONSTRAINT_UNIQUE = 2067.
+                // Either may surface depending on sqlx/sqlite version; both mean
+                // "duplicate key" semantically for the state_token PK.
+                match db_err.code().as_deref() {
+                    Some("1555") | Some("2067") => {
+                        Err(StorageError::Conflict("state_token already exists".to_string()))
+                    }
+                    _ => Err(StorageError::Backend(db_err.to_string())),
+                }
+            }
+            Err(e) => Err(StorageError::Backend(e.to_string())),
+        }
     }
 
     async fn consume_pending(
@@ -450,6 +465,27 @@ mod tests {
         };
         s.insert_pending(p).await.unwrap();
         assert!(s.consume_pending("tok-exp").await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn insert_pending_duplicate_state_token_returns_conflict() {
+        let s = SqliteStorage::open_in_memory().await.unwrap();
+        let install_id = s.upsert_install(fixture_spec()).await.unwrap();
+        let p = PendingVerification {
+            state_token: "dup".into(),
+            install_id,
+            chat_user_id: "u".into(),
+            pkce_verifier: "v".into(),
+            oidc_nonce: "n".into(),
+            expires_at: i64::MAX,
+            consumed: false,
+        };
+        s.insert_pending(p.clone()).await.unwrap();
+        let result = s.insert_pending(p).await;
+        assert!(
+            matches!(result, Err(StorageError::Conflict(_))),
+            "expected Conflict, got {result:?}"
+        );
     }
 
     #[tokio::test]
