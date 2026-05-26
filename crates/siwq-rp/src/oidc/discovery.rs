@@ -1,10 +1,12 @@
 use super::*;
 
-pub async fn fetch(base: &url::Url) -> Result<DiscoveryDoc, OidcError> {
+pub async fn fetch(http: &reqwest::Client, base: &url::Url) -> Result<DiscoveryDoc, OidcError> {
     let url = base
         .join(".well-known/openid-configuration")
         .map_err(|e| OidcError::Discovery(e.to_string()))?;
-    let resp = reqwest::get(url)
+    let resp = http
+        .get(url)
+        .send()
         .await
         .map_err(|e| OidcError::Http(e.to_string()))?;
     if !resp.status().is_success() {
@@ -39,7 +41,8 @@ mod tests {
             axum::serve(listener, app).await.unwrap();
         });
         let base = format!("http://{addr}/").parse().unwrap();
-        let d = fetch(&base).await.unwrap();
+        let client = reqwest::Client::new();
+        let d = fetch(&client, &base).await.unwrap();
         assert_eq!(d.issuer, "https://idp.example");
         assert_eq!(d.token_endpoint, "https://idp.example/token");
     }

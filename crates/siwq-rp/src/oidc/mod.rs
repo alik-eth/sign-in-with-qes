@@ -55,14 +55,21 @@ pub struct TokenResponse {
 pub struct OidcRpClient {
     http: reqwest::Client,
     pub discovery: DiscoveryDoc,
+    // Used by Task 6 (id_token::validate JWKS lookup).
+    #[allow(dead_code)]
     jwks_cache: tokio::sync::RwLock<Option<jsonwebtoken::jwk::JwkSet>>,
 }
 
 impl OidcRpClient {
     pub async fn from_base_url(base: &url::Url) -> Result<Self, OidcError> {
-        discovery::fetch(base).await.map(|d| Self {
-            http: reqwest::Client::new(),
-            discovery: d,
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(10))
+            .build()
+            .map_err(|e| OidcError::Http(e.to_string()))?;
+        let discovery = discovery::fetch(&client, base).await?;
+        Ok(Self {
+            http: client,
+            discovery,
             jwks_cache: Default::default(),
         })
     }
