@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 /// AEAD-wrapped OIDC client secret. Opaque outside `config`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OidcClientSecret {
-    pub nonce_b64: String,
-    pub ciphertext_b64: String,
+    pub(crate) nonce_b64: String,
+    pub(crate) ciphertext_b64: String,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -18,6 +18,8 @@ pub enum ConfigError {
     MissingEnv(&'static str),
     #[error("env var {0} is not a valid 32-byte hex key")]
     BadKey(&'static str),
+    #[error("env var {0} is not a valid URL")]
+    BadUrl(&'static str),
     #[error("secret decrypt failed")]
     DecryptFailed,
 }
@@ -38,7 +40,7 @@ impl BotsRuntime {
         }
         let idp_base_url = need("SIWQ_IDP_BASE_URL")?
             .parse()
-            .map_err(|_| ConfigError::MissingEnv("SIWQ_IDP_BASE_URL"))?;
+            .map_err(|_| ConfigError::BadUrl("SIWQ_IDP_BASE_URL"))?;
         let db_path = std::path::PathBuf::from(need("SIWQ_BOTS_DB_PATH")?);
         let key_hex = need("SIWQ_BOTS_SECRET_KEY")?;
         let key_bytes =
@@ -142,5 +144,14 @@ mod tests {
         std::env::set_var("SIWQ_BOTS_DB_PATH", "/tmp/siwq.db");
         std::env::set_var("SIWQ_BOTS_SECRET_KEY", "00".repeat(16));
         assert!(matches!(BotsRuntime::from_env(), Err(ConfigError::BadKey(_))));
+    }
+
+    #[test]
+    fn from_env_rejects_a_malformed_url() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::set_var("SIWQ_IDP_BASE_URL", "not a url");
+        std::env::set_var("SIWQ_BOTS_DB_PATH", "/tmp/siwq.db");
+        std::env::set_var("SIWQ_BOTS_SECRET_KEY", "00".repeat(32));
+        assert!(matches!(BotsRuntime::from_env(), Err(ConfigError::BadUrl(_))));
     }
 }
