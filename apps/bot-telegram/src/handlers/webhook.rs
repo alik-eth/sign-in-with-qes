@@ -7,13 +7,12 @@ use axum::Json;
 use serde_json::Value;
 use std::sync::Arc;
 use teloxide::types::Update;
-use tokio::sync::Mutex;
 
 #[derive(Clone)]
 pub struct WebhookState {
     pub expected_secret: Arc<str>,
     pub expected_header_secret: Arc<str>,
-    pub tx: Arc<Mutex<tokio::sync::mpsc::Sender<Update>>>,
+    pub tx: tokio::sync::mpsc::Sender<Update>,
 }
 
 pub async fn webhook(
@@ -34,11 +33,13 @@ pub async fn webhook(
     }
 
     match serde_json::from_value::<Update>(body) {
-        Ok(update) => {
-            let tx = s.tx.lock().await;
-            let _ = tx.send(update).await;
-            (StatusCode::OK, "ok")
-        }
+        Ok(update) => match s.tx.send(update).await {
+            Ok(()) => (StatusCode::OK, "ok"),
+            Err(e) => {
+                tracing::error!(error = %e, "dispatcher channel closed; cannot forward update");
+                (StatusCode::SERVICE_UNAVAILABLE, "dispatcher down")
+            }
+        },
         Err(e) => {
             tracing::warn!(error = %e, "failed to parse Update");
             (StatusCode::BAD_REQUEST, "bad update")
@@ -61,7 +62,7 @@ mod tests {
         let state = WebhookState {
             expected_secret: url_secret.into(),
             expected_header_secret: header_secret.into(),
-            tx: Arc::new(Mutex::new(tx)),
+            tx,
         };
         let app = Router::new()
             .route("/telegram/webhook/{secret}", post(webhook))
