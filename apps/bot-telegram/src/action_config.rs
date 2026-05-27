@@ -1,5 +1,8 @@
 //! Typed wrapper for `Install.action_config_json` (Telegram variant).
 
+// Consumed by Tasks 6 (callback handler) and 9 (dialogue FSM); silenced until then.
+#![allow(dead_code)]
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
