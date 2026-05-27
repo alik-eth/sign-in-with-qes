@@ -8,6 +8,13 @@
 //!   5. admin DMs welcome (or "skip")  -> bot asks about age-over-18 gate
 //!   6. admin DMs yes/no  -> bot upserts install (twice, second pass to set
 //!      redirect_uri), DMs the redirect_uri to register with the IdP.
+//!
+//! Dialogue state is keyed by the **admin's user_id** (encoded as a `ChatId`),
+//! NOT by `Message::chat.id` — `/configure` runs in a group, the secret/welcome
+//! steps run in the admin's DM, and `/here` runs in the target chat. Only the
+//! user_id is consistent across the three chats, so each handler constructs its
+//! own `Dialogue::new(storage, ChatId(user_id as i64))` off the shared
+//! `Arc<InMemStorage<_>>`.
 
 use crate::action_config::{Action, TelegramAction};
 use crate::dispatch::AppDeps;
@@ -15,11 +22,10 @@ use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use siwq_rp::storage::InstallSpec;
 use siwq_rp::{config::OidcClientSecret, platform::Platform};
+use std::sync::Arc;
 use teloxide::dispatching::dialogue::{Dialogue, InMemStorage};
 use teloxide::prelude::*;
 use teloxide::types::ChatMemberKind;
-
-pub type ConfigureDialogue = Dialogue<ConfigureState, InMemStorage<ConfigureState>>;
 
 #[derive(Clone, Default, Debug, Serialize, Deserialize)]
 pub enum ConfigureState {
@@ -57,12 +63,22 @@ pub enum ConfigureState {
     },
 }
 
+/// Construct a per-user dialogue handle from the shared storage. Keying by the
+/// admin's user_id (cast to `ChatId`) is what makes state set in the group
+/// visible from the DM and `/here` in the target chat.
+fn user_dialogue(
+    storage: Arc<InMemStorage<ConfigureState>>,
+    user_id: u64,
+) -> Dialogue<ConfigureState, InMemStorage<ConfigureState>> {
+    Dialogue::new(storage, ChatId(user_id as i64))
+}
+
 /// Entry point: /configure issued in a group. Verifies admin, DMs step 1.
 pub async fn start_configure(
     bot: Bot,
     msg: Message,
     _deps: AppDeps,
-    dialogue: ConfigureDialogue,
+    storage: Arc<InMemStorage<ConfigureState>>,
 ) -> anyhow::Result<()> {
     if msg.chat.is_private() {
         bot.send_message(
@@ -90,6 +106,7 @@ pub async fn start_configure(
         .await?;
     bot.send_message(from.id, "Step 1/5: paste your OIDC client_id.")
         .await?;
+    let dialogue = user_dialogue(storage, from.id.0);
     dialogue
         .update(ConfigureState::AwaitingClientId {
             lobby_chat_id: msg.chat.id.0,
@@ -105,8 +122,7 @@ pub async fn on_dm(
     bot: Bot,
     msg: Message,
     deps: AppDeps,
-    dialogue: ConfigureDialogue,
-    state: ConfigureState,
+    storage: Arc<InMemStorage<ConfigureState>>,
 ) -> anyhow::Result<()> {
     if !msg.chat.is_private() {
         return Ok(());
@@ -114,6 +130,8 @@ pub async fn on_dm(
     let Some(from) = msg.from.as_ref() else {
         return Ok(());
     };
+    let dialogue = user_dialogue(storage, from.id.0);
+    let state = dialogue.get_or_default().await?;
     let text = msg.text().unwrap_or("").trim().to_string();
 
     match state {
@@ -259,12 +277,25 @@ pub async fn here(
     bot: Bot,
     msg: Message,
     _deps: AppDeps,
-    dialogue: ConfigureDialogue,
-    state: ConfigureState,
+    storage: Arc<InMemStorage<ConfigureState>>,
 ) -> anyhow::Result<()> {
     let Some(from) = msg.from.as_ref() else {
         return Ok(());
     };
+
+    // `/here` must be invoked in the target group/supergroup itself. Running it
+    // in a DM or channel cannot yield a usable invite-link target.
+    if !msg.chat.is_group() && !msg.chat.is_supergroup() {
+        bot.send_message(
+            msg.chat.id,
+            "Run /here in the private target group you want members to join after verifying.",
+        )
+        .await?;
+        return Ok(());
+    }
+
+    let dialogue = user_dialogue(storage, from.id.0);
+    let state = dialogue.get_or_default().await?;
 
     let (lobby_chat_id, admin_user_id, oidc_client_id, oidc_client_secret_wrapped) = match state {
         ConfigureState::AwaitingHereInTargetChat {
@@ -349,5 +380,52 @@ mod tests {
                 admin_user_id: 1
             }
         ));
+    }
+
+    /// The whole point of keying by `user_id` instead of `chat.id`: state set
+    /// when `/configure` runs in the lobby group must be visible when the admin
+    /// later DMs the bot. Both handlers construct a `Dialogue::new` keyed by
+    /// `ChatId(user_id)`, so a write under that key is readable under the same
+    /// key regardless of which Telegram chat the message originated in.
+    #[tokio::test]
+    async fn state_set_under_one_chat_visible_under_another_when_keyed_by_user() {
+        let storage = InMemStorage::<ConfigureState>::new();
+        let admin_user_id: u64 = 12345;
+        let user_chat_key = ChatId(admin_user_id as i64);
+
+        let dialogue_in_group = Dialogue::new(storage.clone(), user_chat_key);
+        dialogue_in_group
+            .update(ConfigureState::AwaitingClientId {
+                lobby_chat_id: -1001,
+                admin_user_id,
+            })
+            .await
+            .unwrap();
+
+        let dialogue_in_dm = Dialogue::new(storage.clone(), user_chat_key);
+        let state = dialogue_in_dm.get_or_default().await.unwrap();
+        assert!(
+            matches!(state, ConfigureState::AwaitingClientId { admin_user_id: id, .. } if id == 12345)
+        );
+    }
+
+    /// Per-user keying must also keep distinct admins' dialogues isolated —
+    /// Alice's in-flight `/configure` must not leak into Bob's session.
+    #[tokio::test]
+    async fn state_under_different_user_keys_is_isolated() {
+        let storage = InMemStorage::<ConfigureState>::new();
+
+        let alice = Dialogue::new(storage.clone(), ChatId(111));
+        alice
+            .update(ConfigureState::AwaitingClientId {
+                lobby_chat_id: -1,
+                admin_user_id: 111,
+            })
+            .await
+            .unwrap();
+
+        let bob = Dialogue::new(storage.clone(), ChatId(222));
+        let bob_state = bob.get_or_default().await.unwrap();
+        assert!(matches!(bob_state, ConfigureState::Idle));
     }
 }
