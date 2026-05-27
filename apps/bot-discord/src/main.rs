@@ -17,6 +17,9 @@ async fn main() -> anyhow::Result<()> {
 
     #[allow(unreachable_code)]
     {
-        let _app = http::router(unimplemented!("Task 10 wires CallbackState"));
+        // Keep `http::router` reachable to dead_code analysis without invoking it
+        // with a diverging expression. Task 10 wires real CallbackState.
+        let _router_fn = http::router;
+        Ok(())
     }
 }
