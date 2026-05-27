@@ -71,6 +71,16 @@ pub fn render_failure(err: &BotCoreError) -> String {
     shell("Verification failed", &body)
 }
 
+pub fn render_internal_error(reason: &str) -> String {
+    let body = format!(
+        "<h1>Internal error</h1>\
+         <p>{}</p>\
+         <p>Ask your group admin to retry, or contact support.</p>",
+        html_escape(reason),
+    );
+    shell("Internal error", &body)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -115,5 +125,13 @@ mod tests {
         };
         let h = render_failure(&err);
         assert!(h.contains("state install mismatch"));
+    }
+
+    #[test]
+    fn internal_error_page_escapes_hostile_reason() {
+        let h = render_internal_error("<img src=x onerror=alert(1)>");
+        assert!(!h.contains("<img"));
+        assert!(h.contains("&lt;img"));
+        assert!(h.contains("Internal error"));
     }
 }

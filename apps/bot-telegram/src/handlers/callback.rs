@@ -43,9 +43,7 @@ pub async fn callback(
                     tracing::error!(error = %e, "malformed action_config_json");
                     return html(
                         StatusCode::INTERNAL_SERVER_ERROR,
-                        view::render_claims_unsatisfied(&ClaimsUnsatisfied {
-                            require_age_over_18: false,
-                        }),
+                        view::render_internal_error("Install configuration is malformed."),
                     );
                 }
             };
@@ -78,7 +76,7 @@ pub async fn callback(
                     tracing::error!(error = %e, "createChatInviteLink failed");
                     return html(
                         StatusCode::INTERNAL_SERVER_ERROR,
-                        "<h1>Verified, but invite link creation failed.</h1><p>Ask the group admin to retry.</p>".to_string(),
+                        view::render_internal_error("Verified, but invite link creation failed."),
                     );
                 }
             };
@@ -113,7 +111,11 @@ pub async fn callback(
 fn html(status: StatusCode, body: String) -> Response {
     (
         status,
-        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store, no-cache, must-revalidate"),
+            (header::PRAGMA, "no-cache"),
+        ],
         body,
     )
         .into_response()
