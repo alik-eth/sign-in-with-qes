@@ -1,0 +1,26 @@
+app = "siwq-discord-bot"
+primary_region = "fra"
+
+[build]
+  dockerfile = "apps/bot-discord/Dockerfile"
+
+[[mounts]]
+  source = "siwq_bots_data"
+  destination = "/data"
+
+[env]
+  SIWQ_BOTS_DB_PATH = "/data/siwq-bots.db"
+  BOT_BIND_ADDR = "0.0.0.0:8080"
+
+[[services]]
+  internal_port = 8080
+  protocol = "tcp"
+  auto_stop_machines = "off"
+  min_machines_running = 1
+  [[services.ports]]
+    port = 443
+    handlers = ["tls", "http"]
+  [[services.tcp_checks]]
+    interval = "10s"
+    timeout = "2s"
+    grace_period = "5s"
