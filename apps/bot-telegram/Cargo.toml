@@ -11,6 +11,7 @@ teloxide = { version = "0.13", default-features = false, features = [
     "ctrlc_handler",
     "rustls",
     "macros",
+    "webhooks-axum",
 ] }
 
 axum = "0.8"
