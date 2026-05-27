@@ -13,7 +13,6 @@ use teloxide::dispatching::dialogue::InMemStorage;
 use teloxide::dispatching::{DefaultKey, Dispatcher, UpdateFilterExt, UpdateHandler};
 use teloxide::prelude::*;
 
-#[allow(dead_code)]
 #[derive(Clone)]
 pub struct AppDeps {
     pub core: Arc<BotCore>,
@@ -31,10 +30,11 @@ pub fn build_dispatcher(bot: Bot, deps: AppDeps) -> Dispatcher<Bot, anyhow::Erro
 }
 
 fn handler() -> UpdateHandler<anyhow::Error> {
-    // Task 8 attaches command handlers; Task 9 attaches the dialogue branch.
-    // For now: a placeholder that logs every message.
-    Update::filter_message().branch(dptree::endpoint(|msg: Message| async move {
-        tracing::debug!(chat_id = %msg.chat.id, "received message");
-        Ok::<(), anyhow::Error>(())
-    }))
+    use teloxide::dispatching::HandlerExt;
+
+    Update::filter_message().branch(
+        dptree::entry()
+            .filter_command::<crate::commands::Cmd>()
+            .endpoint(crate::commands::handle),
+    )
 }
