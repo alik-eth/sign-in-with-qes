@@ -65,6 +65,22 @@ async fn verify(bot: Bot, msg: Message, deps: AppDeps) -> anyhow::Result<()> {
 }
 
 async fn status(bot: Bot, msg: Message, deps: AppDeps) -> anyhow::Result<()> {
+    // Admin-gate: action_config_json reveals target_chat_id of the gated private chat.
+    if !msg.chat.is_private() {
+        let Some(from) = msg.from.as_ref() else {
+            return Ok(());
+        };
+        let me = bot
+            .get_chat_member(msg.chat.id, from.id)
+            .await
+            .context("get_chat_member")?;
+        if !me.is_administrator() && !me.is_owner() {
+            bot.send_message(msg.chat.id, "Only chat admins can run /status.")
+                .await?;
+            return Ok(());
+        }
+    }
+
     let chat_id = msg.chat.id.0.to_string();
     let install = deps
         .core
