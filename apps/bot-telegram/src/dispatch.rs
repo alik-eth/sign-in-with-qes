@@ -28,7 +28,6 @@ pub struct AppDeps {
     pub public_base_url: String,
 }
 
-#[allow(dead_code)]
 pub fn build_dispatcher(bot: Bot, deps: AppDeps) -> Dispatcher<Bot, anyhow::Error, DefaultKey> {
     Dispatcher::builder(bot, handler())
         .dependencies(dptree::deps![

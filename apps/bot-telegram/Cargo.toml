@@ -4,8 +4,18 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 
+[lib]
+name = "bot_telegram"
+path = "src/lib.rs"
+
+[[bin]]
+name = "bot-telegram"
+path = "src/main.rs"
+
 [dependencies]
 siwq-rp = { path = "../../crates/siwq-rp" }
+futures = "0.3"
+tokio-stream = "0.1"
 
 teloxide = { version = "0.13", default-features = false, features = [
     "ctrlc_handler",
