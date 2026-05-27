@@ -1,8 +1,5 @@
 //! Telegram Bot API outbound calls. Pure glue, no policy.
 
-// Consumed by Task 6 (callback handler); silenced until then.
-#![allow(dead_code)]
-
 use crate::action_config::TelegramAction;
 use teloxide::prelude::*;
 use teloxide::types::{ChatId, ChatInviteLink, UserId};

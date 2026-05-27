@@ -20,12 +20,22 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
 
-    let app = http::router();
+    // Real wiring lands in Task 10 (env-driven BotCore + Bot construction).
+    // For now we early-return so the binary builds; the integration test in Task 10
+    // will drive the callback handler directly against axum::oneshot, bypassing main.
+    tracing::info!("scaffold-only — real wiring lands in Task 10");
+    return Ok(());
 
-    let bind = std::env::var("BOT_BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:8080".into());
-    tracing::info!(bind = %bind, "bot-telegram listening");
-
-    let listener = tokio::net::TcpListener::bind(&bind).await?;
-    axum::serve(listener, app).await?;
-    Ok(())
+    // Keep the router builder reachable for the type-checker so it does not
+    // bit-rot before Task 10. The `unimplemented!()` is unreachable in practice.
+    #[allow(unreachable_code)]
+    {
+        let state: handlers::callback::CallbackState = unimplemented!("Task 10 wires state");
+        let app = http::router(state);
+        let bind = std::env::var("BOT_BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:8080".into());
+        tracing::info!(bind = %bind, "bot-telegram listening");
+        let listener = tokio::net::TcpListener::bind(&bind).await?;
+        axum::serve(listener, app).await?;
+        Ok(())
+    }
 }

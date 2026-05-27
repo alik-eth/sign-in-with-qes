@@ -1,8 +1,5 @@
 //! HTML renderer for the three browser-side response variants.
 
-// Consumed by Task 6 (callback handler); silenced until then.
-#![allow(dead_code)]
-
 use crate::errors;
 use siwq_rp::BotCoreError;
 

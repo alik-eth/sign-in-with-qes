@@ -1,6 +1,6 @@
 //! Typed wrapper for `Install.action_config_json` (Telegram variant).
 
-// Consumed by Tasks 6 (callback handler) and 9 (dialogue FSM); silenced until then.
+// `Action`, `to_json`, and the `Wire` struct are consumed by Task 9 (dialogue FSM).
 #![allow(dead_code)]
 
 use serde::{Deserialize, Serialize};

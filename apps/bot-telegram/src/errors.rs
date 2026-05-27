@@ -5,9 +5,6 @@
 //! `IdpRejected { kind }` carries a controlled short string from `siwq-rp`
 //! and may be surfaced directly.
 
-// Consumed by Task 6 (callback handler); silenced until then.
-#![allow(dead_code)]
-
 use siwq_rp::BotCoreError;
 
 /// Short sentence safe to send as a Telegram message.
