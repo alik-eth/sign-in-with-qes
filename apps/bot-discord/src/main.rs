@@ -12,12 +12,11 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
 
-    let app = http::router();
+    tracing::info!("scaffold-only — Task 10 wires real state");
+    return Ok(());
 
-    let bind = std::env::var("BOT_BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:8080".into());
-    tracing::info!(bind = %bind, "bot-discord listening");
-
-    let listener = tokio::net::TcpListener::bind(&bind).await?;
-    axum::serve(listener, app).await?;
-    Ok(())
+    #[allow(unreachable_code)]
+    {
+        let _app = http::router(unimplemented!("Task 10 wires CallbackState"));
+    }
 }
