@@ -1,1 +1,122 @@
-//! TODO: filled in Task 3
+//! HTML renderer for the three browser-side response variants.
+
+// Consumed by Task 6 (callback handler); silenced until then.
+#![allow(dead_code)]
+
+use crate::errors;
+use siwq_rp::BotCoreError;
+
+pub struct Success {
+    pub invite_link: String,
+    pub welcome_message: Option<String>,
+}
+
+pub struct ClaimsUnsatisfied {
+    pub require_age_over_18: bool,
+}
+
+fn html_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '&' => out.push_str("&amp;"),
+            '\'' => out.push_str("&#x27;"),
+            '"' => out.push_str("&quot;"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+fn shell(title: &str, body: &str) -> String {
+    format!(
+        "<!doctype html><html><head><meta charset=\"utf-8\"><title>{}</title></head><body>{}</body></html>",
+        html_escape(title),
+        body,
+    )
+}
+
+pub fn render_success(s: &Success) -> String {
+    let link = html_escape(&s.invite_link);
+    let welcome = s
+        .welcome_message
+        .as_deref()
+        .map(|w| format!("<p>{}</p>", html_escape(w)))
+        .unwrap_or_default();
+    let body = format!(
+        "<h1>Verified ✅</h1>\
+         <p>Your invite link (one-time, expires in 1 hour):</p>\
+         <p><a href=\"{link}\">{link}</a></p>\
+         {welcome}",
+    );
+    shell("Verified", &body)
+}
+
+pub fn render_claims_unsatisfied(s: &ClaimsUnsatisfied) -> String {
+    let reason = if s.require_age_over_18 {
+        "the group's policy requires age over 18, which your verification did not assert"
+    } else {
+        "the group's policy was not satisfied by your verification"
+    };
+    let body = format!(
+        "<h1>Verification recorded</h1>\
+         <p>Your verification was recorded, but {}. No invite was issued.</p>",
+        html_escape(reason),
+    );
+    shell("Verification recorded", &body)
+}
+
+pub fn render_failure(err: &BotCoreError) -> String {
+    let msg = html_escape(&errors::html_message(err));
+    let body = format!("<h1>Verification failed</h1><p>{msg}</p>");
+    shell("Verification failed", &body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn html_escape_handles_the_five_xml_special_chars() {
+        assert_eq!(html_escape("<>&'\""), "&lt;&gt;&amp;&#x27;&quot;");
+    }
+
+    #[test]
+    fn success_page_contains_a_selectable_invite_link() {
+        let h = render_success(&Success {
+            invite_link: "https://t.me/+abcDEF".into(),
+            welcome_message: None,
+        });
+        assert!(h.contains("https://t.me/+abcDEF"));
+        assert!(h.to_lowercase().contains("verified"));
+    }
+
+    #[test]
+    fn success_page_escapes_a_hostile_welcome_message() {
+        let h = render_success(&Success {
+            invite_link: "https://t.me/+abc".into(),
+            welcome_message: Some("<script>alert(1)</script>".into()),
+        });
+        assert!(!h.contains("<script>"));
+        assert!(h.contains("&lt;script&gt;"));
+    }
+
+    #[test]
+    fn claims_unsatisfied_page_explains_age_requirement() {
+        let h = render_claims_unsatisfied(&ClaimsUnsatisfied {
+            require_age_over_18: true,
+        });
+        assert!(h.to_lowercase().contains("age"));
+    }
+
+    #[test]
+    fn failure_page_carries_the_error_text() {
+        let err = BotCoreError::IdpRejected {
+            kind: "state install mismatch".into(),
+        };
+        let h = render_failure(&err);
+        assert!(h.contains("state install mismatch"));
+    }
+}
