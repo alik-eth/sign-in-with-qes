@@ -25,5 +25,14 @@ async fn main() -> anyhow::Result<()> {
     // so the binary builds; unit/integration tests drive the handlers directly
     // via axum::oneshot, bypassing main.
     tracing::info!("scaffold-only — real wiring lands in Task 10");
-    Ok(())
+    return Ok(());
+
+    #[allow(unreachable_code)]
+    {
+        // Keep the dispatch chain type-checked. Task 10 wires real state and removes this block.
+        let _app = http::router(
+            unimplemented!("Task 10 wires CallbackState"),
+            unimplemented!("Task 10 wires WebhookState"),
+        );
+    }
 }
