@@ -4,7 +4,7 @@
 # crates under `crates/`; `pnpm-workspace.yaml` governs the JS/TS
 # packages and apps.
 [workspace]
-members = ["crates/*", "apps/api"]
+members = ["crates/*", "apps/api", "apps/bot-telegram"]
 # `circuit-tool` is a workspace member (shares this lockfile) but is kept
 # out of `default-members`: it builds C++ via cmake and needs a C++17
 # toolchain + libcrypto, so a bare `cargo build` / `cargo test` must not
