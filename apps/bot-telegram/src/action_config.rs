@@ -1,8 +1,5 @@
 //! Typed wrapper for `Install.action_config_json` (Telegram variant).
 
-// `Action`, `to_json`, and the `Wire` struct are consumed by Task 9 (dialogue FSM).
-#![allow(dead_code)]
-
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
