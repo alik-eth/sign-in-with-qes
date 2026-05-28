@@ -14,10 +14,18 @@
  *
  * v2 additions: the island carries `client_context` (32 raw bytes, hex —
  * `SHA-256("siwq-client-v1" || client_id)`, anti-grinding gate) and
- * `committee_pubkey` (the FHE committee's threshold public key, hex). Both
- * are threaded into the v17 prover. v2 removals: the 3a `mode` field and
- * the 3b `require_adulthood` / `reference_date` fields (those code paths
- * are deleted in v2).
+ * `committee_pubkey` (the FHE committee's threshold public key, hex).
+ * Neither field is threaded into the wasm-bindgen `p7s_prove` surface (per
+ * `circuits`'s v17 signature confirmation) — `client_context` is verifier-
+ * side only (the IdP re-derives it at `/authorize/verify` and asserts blob
+ * equality), and `committee_pubkey` is rust-core orchestration state used
+ * when forwarding `tax_id_commitment` to the committee. The island parses
+ * them so apps/web can surface them in UX (e.g., the committee fingerprint
+ * shown in the dashboard's committee-status panel) and so the island
+ * contract is schema-checked at page load.
+ *
+ * v2 removals: the 3a `mode` field and the 3b `require_adulthood` /
+ * `reference_date` fields (those code paths are deleted in v2).
  */
 
 /** The authorization context the `/authorize` page was served with. */
@@ -110,14 +118,3 @@ export function readOidcContext(): OidcContext | null {
   return null;
 }
 
-/** Decode a lowercase hex string to raw bytes. Throws on malformed input. */
-export function hexToBytes(hex: string): Uint8Array {
-  if (hex.length % 2 !== 0 || !HEX_RE.test(hex)) {
-    throw new Error(`hexToBytes: malformed hex (length=${hex.length})`);
-  }
-  const out = new Uint8Array(hex.length / 2);
-  for (let i = 0; i < out.length; i++) {
-    out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
-  }
-  return out;
-}

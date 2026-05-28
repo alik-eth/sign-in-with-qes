@@ -36,7 +36,7 @@ import {
   submitProof,
   type ConsentDecision,
 } from './api';
-import { hexToBytes, type OidcContext } from './oidcContext';
+import type { OidcContext } from './oidcContext';
 import { buildBindingJson } from './bindingJson';
 import { qesSigningHandoff } from './qesHandoff';
 
@@ -141,15 +141,10 @@ export function useProver(ctx: OidcContext): UseProver {
 
   /**
    * Run the worker prove for a signed `.p7s`; resolves with the ProveResult.
-   * v2 — a single v17 `p7s_prove` call.
+   * v2 — a single v17 `p7s_prove(p7s_bytes, challenge)` call.
    */
   const proveInWorker = useCallback(
-    (
-      p7sBytes: Uint8Array,
-      context: string,
-      clientContext: Uint8Array,
-      committeePubkey: Uint8Array,
-    ) =>
+    (p7sBytes: Uint8Array, context: string) =>
       new Promise<ProveResult>((resolve, reject) => {
         const worker = new Worker(
           new URL('./prover.worker.ts', import.meta.url),
@@ -177,13 +172,7 @@ export function useProver(ctx: OidcContext): UseProver {
         worker.onerror = (e) =>
           reject(new Error(e.message || 'prover worker crashed'));
 
-        const req: ProverRequest = {
-          type: 'prove',
-          p7sBytes,
-          context,
-          clientContext,
-          committeePubkey,
-        };
+        const req: ProverRequest = { type: 'prove', p7sBytes, context };
         // Transfer the large p7s buffer zero-copy.
         worker.postMessage(req, [p7sBytes.buffer]);
       }),
@@ -229,17 +218,13 @@ export function useProver(ctx: OidcContext): UseProver {
       }, 100);
       setState((s) => ({ ...s, status: 'loading-wasm' }));
 
-      // v2 — decode the IdP-pinned client_context + committee_pubkey from hex
-      // once per prove. Both are validated as hex in `readOidcContext`.
-      const clientContextBytes = hexToBytes(ctx.client_context);
-      const committeePubkeyBytes = hexToBytes(ctx.committee_pubkey);
-
-      const prove = await proveInWorker(
-        p7sBytes,
-        challenge.context,
-        clientContextBytes,
-        committeePubkeyBytes,
-      );
+      // v2 — `client_context` and `committee_pubkey` are present in `ctx`
+      // for orchestration (the IdP recomputes `client_context` server-side
+      // for the anti-grinding check; `committee_pubkey` is used by rust-core
+      // when forwarding `tax_id_commitment` to the committee). Neither
+      // argument is threaded into the wasm-bindgen `p7s_prove` surface per
+      // the v17 signature confirmed by `circuits`.
+      const prove = await proveInWorker(p7sBytes, challenge.context);
       killWorker();
 
       // 5. Submit the proof to the IdP. The IdP verifies it locally, then

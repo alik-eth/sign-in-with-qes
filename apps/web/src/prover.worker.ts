@@ -7,42 +7,23 @@
  * (eager `init()`, zero-copy buffer transfer).
  *
  * v2 — single v17 prove call. The 5a-era 4-way `(mode, requireAdulthood)`
- * switch is gone; there is one circuit. `p7s_prove` takes the `.p7s`, the
- * challenge bytes, the IdP-pinned `client_context` (32 bytes, anti-grinding
- * binding), and the FHE committee's public key (used by the prover to
- * encrypt the `tax_id_commitment` slot of the 165 B public blob). The blob
- * is opaque to the client and posted base64 to `/authorize/verify`.
- */
-import init, {
-  p7s_prove as p7s_prove_raw,
-  wasm_memory_bytes,
-} from '@siwq/prover';
-import type { ProverRequest, ProverResponse } from './types';
-
-/**
- * v17 wasm-bindgen surface — pending the `@siwq/prover` rebuild owned by the
- * `circuits` Task 4 stream (the regenerated `longfellow.d.ts` will carry this
- * signature natively). Until the rebuild lands the runtime export still
- * matches v16 (`p7s_prove(p7s_bytes, challenge)`), so this typed bridge is
- * intentionally narrower than the runtime contract.
+ * switch is gone; there is one circuit. The wasm surface is
+ * `p7s_prove(p7s_bytes, challenge)` — same two arguments as v16 (per
+ * `circuits` Tasks 1+3, commits eee85b9 + d772a42). The v17 result adds a
+ * `tax_id_commitment` (32 B) and `issuer_pk` (65 B) embedded in the 165 B
+ * public blob; `enroll_nullifier` is gone.
  *
- * TODO(circuits-task-4): drop this cast once `@siwq/prover` ships the v17
- * `p7s_prove(p7s_bytes, challenge, client_context, committee_pubkey)`
- * signature directly.
+ * `client_context` is verifier-side only (the IdP re-derives it at
+ * `/authorize/verify` from `client_id` and asserts blob equality —
+ * anti-grinding). `committee_pubkey` is orchestration state (used by
+ * rust-core when forwarding `tax_id_commitment` to the FHE committee) —
+ * neither argument touches the wasm-bindgen surface.
+ *
+ * The public blob is opaque to the client and posted base64 to
+ * `/authorize/verify`.
  */
-interface V17ProveResult {
-  proof: Uint8Array;
-  public_blob: Uint8Array;
-  nonce: Uint8Array;
-  free(): void;
-}
-type V17ProveFn = (
-  p7s_bytes: Uint8Array,
-  challenge: Uint8Array,
-  client_context: Uint8Array,
-  committee_pubkey: Uint8Array,
-) => V17ProveResult;
-const p7s_prove = p7s_prove_raw as unknown as V17ProveFn;
+import init, { p7s_prove, wasm_memory_bytes } from '@siwq/prover';
+import type { ProverRequest, ProverResponse } from './types';
 
 // `self` in a dedicated worker is structurally a `Worker` (postMessage with a
 // transfer list, `onmessage`); typing it as such avoids pulling in the
@@ -83,21 +64,15 @@ ctx.onmessage = async (e: MessageEvent<ProverRequest>) => {
     const challengeBytes = new TextEncoder().encode(req.context);
 
     // Single v17 prove. wasm-bindgen getters return owned `Uint8Array`s;
-    // `free()` releases the result. The blob's `tax_id_commitment` slot is
-    // FHE-encrypted under `committeePubkey` inside the prover.
-    const r = p7s_prove(
-      req.p7sBytes,
-      challengeBytes,
-      req.clientContext,
-      req.committeePubkey,
-    );
+    // `free()` releases the result.
+    const r = p7s_prove(req.p7sBytes, challengeBytes);
     const proof = r.proof;
     const publicBlob = r.public_blob;
     const nonce = toHex(r.nonce);
     r.free();
 
-    // Diagnostic: v17 public blob is `schema:u32-LE ‖ context_hash ‖ nonce ‖
-    // issuer_pk ‖ tax_id_commitment` = 165 B / schema 17.
+    // Diagnostic: v17 public blob is `schema:u32-LE | context_hash | nonce |
+    // issuer_pk | tax_id_commitment` = 165 B / schema 17.
     const blobSchema =
       publicBlob.length >= 4
         ? new DataView(publicBlob.buffer, publicBlob.byteOffset, 4).getUint32(

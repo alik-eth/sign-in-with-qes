@@ -1,16 +1,22 @@
 /**
  * Shared types for the Sign in with QES prove → POST flow.
  *
- * Aligned to the v17 `@siwq/prover` contract: `p7s_prove(p7s_bytes, challenge,
- * client_context, committee_pubkey)`. The v17 circuit emits a single 165 B
- * public blob whose 32-byte `tax_id_commitment` slot is what the IdP forwards
- * to the FHE committee. The server verifies the raw `public_blob` — the
- * client posts that opaque blob, never a structured object.
+ * Aligned to the v17 `@siwq/prover` contract: `p7s_prove(p7s_bytes,
+ * challenge)`. The v17 circuit emits a single 165 B public blob whose
+ * 32-byte `tax_id_commitment` slot is what the IdP forwards to the FHE
+ * committee. The server verifies the raw `public_blob` — the client posts
+ * that opaque blob, never a structured object.
  *
  * v2 collapses the 5a-era 4-way `(mode, requireAdulthood)` switch — there is
  * one circuit, one prove call. `enroll_nullifier` is gone: the per-RP
  * pairwise_sub is derived by the FHE committee from the `tax_id_commitment`,
  * not by the IdP from a peppered nullifier.
+ *
+ * `client_context` is verifier-side only — recomputed by the IdP at
+ * `/authorize/verify` and asserted against the blob's `context_hash` slot.
+ * `committee_pubkey` is rust-core orchestration state used when forwarding
+ * the `tax_id_commitment` to the committee. Neither argument is threaded
+ * through the wasm prover (per `circuits` v17 signature confirmation).
  */
 
 /** A fresh authentication challenge from `POST /auth/challenge`. */
@@ -73,18 +79,6 @@ export type ProverRequest = {
    * argument to `p7s_prove`.
    */
   context: string;
-  /**
-   * 32 raw bytes — the per-RP client_context the IdP pinned in the `/authorize`
-   * island. Bound into the v17 proof's `context_hash` mechanism so a proof
-   * for RP A cannot be replayed at RP B (anti-grinding).
-   */
-  clientContext: Uint8Array;
-  /**
-   * The FHE committee's public key (BFV / threshold), as raw bytes. The
-   * prover uses it to encrypt the `tax_id_commitment` slot of the public
-   * blob so only the committee — under threshold-decryption — can read it.
-   */
-  committeePubkey: Uint8Array;
 };
 
 /** Worker → main thread. */
