@@ -37,6 +37,15 @@ deleted: its use case is absorbed (every RP gets the privacy property by
 default; the only thing lost is "every login is a fresh stranger within the
 same RP" semantics, which we accept as out-of-scope).
 
+5a is also explicitly shaped as **the eligibility layer of a future v2 system
+built on CRISP** (Coercion-Resistant Impartial Selection Protocol — see §CRISP
+v2 composition). The choice to fold `client_context` into the nullifier inside
+the proof (rather than at the host) is what makes v2 a *witness-derivation
+change*, not a circuit rewrite. Treat 5a as Step 1 of a two-step arc: ship the
+IdP-correlation fix now; ship coercion-resistance, FHE-checked tax-ID
+uniqueness, and cross-cert-renewal Sybil resistance in v2 by replacing the
+nullifier's first input without touching the public interface.
+
 ## Goal
 
 Every login produces a circuit-derived nullifier scoped to the requesting RP.
@@ -241,14 +250,112 @@ After 5a:
 >
 > What is **not** claimed:
 > - Per-login unlinkability within the same RP. Returning to the same RP is
->   observable as the same `pairwise_sub`.
+>   observable as the same `pairwise_sub`. (Addressed in v2 — see §CRISP v2
+>   composition.)
 > - Coercion resistance. A coercer with access to the citizen's QES can re-run
 >   the prove flow and match the resulting `enroll_nullifier` against the RP's
->   storage to confirm participation. CRISP-style FHE enrollment
->   (post-v1 amendment) addresses this.
-> - Cross-cert-renewal Sybil resistance across RPs that admit multiple QTSPs.
->   The current invariant (12.a) restricts to natural-person QES, which in
->   practice (UA / Diia today, EU eIDAS broadly) renews-not-stacks per QTSP.
+>   storage to confirm participation. (Addressed in v2 — see §CRISP v2
+>   composition.)
+> - Cross-cert-renewal Sybil resistance. If a citizen renews their QES (new
+>   cert, new keypair, same tax_id) the per-RP `enroll_nullifier` stays
+>   identical (it's derived from `tax_id || client_context`), so within-RP
+>   Sybil resistance survives renewal — but uniqueness is anchored on the
+>   tax_id-as-pre-image, not on a citizen-controlled secret, so the property is
+>   only as strong as the pepper + DB confidentiality model. (Strengthened in
+>   v2 via FHE-checked enrollment — see §CRISP v2 composition.)
+
+## CRISP v2 composition
+
+This section is **informative**, not normative for 5a. It exists so the design
+choices made in 5a are justified against the v2 arc they're shaped for, and so
+the v2 path is concretely sketched rather than gestured at.
+
+### What CRISP is
+
+**CRISP** — Coercion-Resistant Impartial Selection Protocol — is an open-
+source FHE + ZK protocol authored by the Ethereum Foundation / Interfold team
+for verifiable encrypted voting and related coercion-resistant primitives. Its
+moving parts:
+
+- **Threshold FHE (BFV / CKKS scheme)** — homomorphic encryption with the
+  decryption key sharded across a committee of independent "ciphernode"
+  operators. No individual operator can decrypt; a threshold (e.g. 5-of-7)
+  must cooperate. Anyone can submit zero-knowledge-proven encrypted ballots /
+  records; the threshold tally + decryption produces a verifiable result.
+- **Noir circuits** for the user-side submission proof (the citizen proves
+  their encrypted submission is well-formed without revealing its contents).
+- **RISC Zero** for the tally-correctness proof (the ciphernodes prove the
+  decrypted aggregate is the honest tally of the submitted ciphertexts, with
+  an EVM-verifiable SNARK).
+- **JCJ "fake credentials" pattern** (Juels-Catalano-Jakobsson) for coercion
+  resistance: a citizen can show a coercer a *fake* credential that produces
+  on-chain-indistinguishable output, but is silently discarded at tally time
+  by the threshold committee (under FHE — no individual operator learns which
+  is which).
+
+CRISP today is targeted at on-chain encrypted voting; the cryptographic
+primitives — threshold FHE, JCJ fakes, RISC-Zero-verified tally — generalise
+to any "verifiable selection from a coercion-resistant population" setting,
+including the identity-and-eligibility primitive 5a is part of.
+
+### What v2 adds on top of 5a
+
+5a closes IdP-level cross-RP correlation. Three privacy gaps remain (already
+listed in §Honest privacy claim); v2 closes all three:
+
+| Gap remaining after 5a | v2 mechanism |
+|---|---|
+| Per-login linkability within the same RP | Citizen-controlled enrollment secret replaces tax_id as the nullifier pre-image; per-RP randomization via threshold-FHE re-blinding lets the same human present unlinkable per-login `pairwise_sub`s if the RP requests it. |
+| Coercion: re-prove + match nullifier reveals participation | JCJ fake credentials. Citizen-side prover can emit a fake-credential proof on demand that is on-chain-indistinguishable from a real one; only the ciphernode threshold (under FHE) can drop the fake from tally / account-resolution. |
+| Cross-cert-renewal Sybil resistance only as strong as pepper+DB confidentiality | FHE-checked tax-ID uniqueness at enrollment: ciphernodes verify no other enrollment shares the same tax_id without any individual operator learning the tax_id. The result is a binding commitment to a fresh citizen-controlled secret; future per-RP nullifiers derive from that secret instead of from raw tax_id. Cert renewal becomes irrelevant — the secret is the durable identifier. |
+
+### Why 5a is the right eligibility layer for v2
+
+The v2 work is a *witness derivation* change, not a circuit rewrite, *because*
+5a placed `client_context` as a public input and folded it into the nullifier
+inside the circuit. Concretely:
+
+```
+5a (this spec):   enroll_nullifier = hash("siwq-v17" || tax_id_bytes || client_context)
+v2 (CRISP):       enroll_nullifier = hash("siwq-v17" || enrolled_secret || client_context)
+```
+
+The circuit's public interface — the 197-byte blob, the `client_context` input,
+the `enroll_nullifier` output — is identical. The IdP's verify path is
+identical. The `accounts` / `pairwise` / `consents` tables are identical. What
+changes between v1 (5a) and v2 (CRISP):
+
+- **Citizen-side witness:** instead of feeding `tax_id_bytes` into the
+  nullifier-derivation gate, the prover feeds `enrolled_secret` (a 256-bit
+  value committed at enrollment time).
+- **Enrollment circuit (new):** a one-time-per-citizen Noir circuit that
+  proves "I hold a valid QES with `tax_id_bytes` AND I commit to
+  `H(enrolled_secret)`" and emits an FHE-encrypted ciphertext of `tax_id_bytes`
+  for the ciphernode committee's uniqueness check. Runs once per citizen, not
+  per login.
+- **Ciphernode committee:** recruit ~5-of-7 independent operators. Reuse
+  CRISP/Interfold infra where compatible; otherwise a fresh deployment
+  following CRISP's reference architecture.
+- **JCJ branch in the login prover:** an extra public-input flag the citizen
+  can set under coercion that produces a structurally-valid but tally-dropped
+  proof. The IdP and RPs see no difference; only the ciphernode threshold
+  (under FHE) silently filters fakes from account resolution.
+- **RISC Zero wrapper:** for the ciphernode-side tally / account-resolution
+  proofs that need EVM verifiability (relevant only for on-chain consumers,
+  not for the off-chain OIDC flow that 5a focuses on).
+
+### What v2 needs that 5a doesn't ship
+
+- A ciphernode committee, recruited and operational (~5-of-7 threshold target).
+- An enrollment ceremony per citizen (one-time, FHE-checked uniqueness).
+- A second Noir circuit (the enrollment circuit) shipped alongside v17.
+- A v2 prover branch supporting the JCJ fake-credentials emission.
+- RISC Zero integration for any on-chain consumer.
+- A v2 design spec covering all of the above; this section is the motivation
+  and architectural sketch, not the v2 spec.
+
+Out of scope for 5a — but flagged in this section so the design choices in
+5a stay coherent with the future direction, and so a reader sees the arc.
 
 ## Execution / work breakdown
 
@@ -274,12 +381,11 @@ After 5a:
 - **3a hygiene.** The 3a spec file stays in tree as historical record; update
   its status line to `superseded by 5a (2026-05-28)`. The 3a plan + privacy
   circuit code are deleted (never shipped).
-- **CRISP v2 alignment.** This design composes with the CRISP/FHE direction:
-  ciphernodes can FHE-check tax-ID uniqueness at enrollment, then derive per-RP
-  nullifiers from a citizen-side enrollment secret instead of from the raw
-  tax_id. Same circuit interface (still takes `client_context`), different
-  witness derivation. Coercion resistance and true cross-cert-renewal Sybil
-  resistance fall out in v2 from the FHE layer, not from this spec.
+- **CRISP v2.** Sketched in detail in §CRISP v2 composition above. The
+  follow-up is to write a v2 design spec covering: ciphernode committee
+  recruitment, enrollment circuit + ceremony, JCJ fake-credentials prover
+  branch, RISC Zero wrapper for on-chain consumers. Not started; not in scope
+  for 5a.
 - **Personhood-only revival.** If a real RP appears that needs fresh-stranger
   semantics (per-login unlinkable, no account), this can be re-introduced as a
   separate non-default mode in a future spec — not as a `mode` enum on
