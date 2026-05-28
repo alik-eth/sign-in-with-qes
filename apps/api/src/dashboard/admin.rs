@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use axum::extract::{FromRef, FromRequestParts, Path, State};
+use axum::extract::{FromRef, FromRequestParts, Path, Query, State};
 use axum::http::request::Parts;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -109,6 +109,53 @@ pub async fn approve(
 pub struct RejectBody {
     /// Why the client was rejected — surfaced to the operator.
     reason: String,
+}
+
+/// `GET /dashboard/api/admin/accounts/lookup-by-pairwise` query.
+#[derive(Deserialize)]
+pub struct LookupByPairwiseQuery {
+    /// The relying party's `client_id` whose pairwise row to resolve.
+    pub client_id: String,
+    /// The committee-minted `pairwise_sub` as stored on the `pairwise`
+    /// row (OIDC `sub` encoding — base64url-no-pad of 32 raw bytes).
+    pub pairwise_sub: String,
+}
+
+/// `GET /dashboard/api/admin/accounts/lookup-by-pairwise` — v2 e2e
+/// introspection hook.
+///
+/// Resolves a `(client_id, pairwise_sub)` pair back to the underlying
+/// committee-emitted `account_id`. Used by `apps/web`'s two-RPs e2e to
+/// assert that two distinct `pairwise_sub` values at two distinct RPs
+/// resolve to the **same** `account_id` (matrix rows 1.4 and 1.13).
+///
+/// Admin-only — surfaces a join key the IdP otherwise keeps internal.
+/// Returns `{ account_id: <hex> }` on success, `404` if the pairwise
+/// row does not exist.
+pub async fn lookup_by_pairwise(
+    State(state): State<DashboardState>,
+    _admin: AdminOperator,
+    Query(q): Query<LookupByPairwiseQuery>,
+) -> Result<Response, ApiError> {
+    let row: Option<Vec<u8>> = sqlx::query_scalar(
+        "SELECT account_id FROM pairwise
+         WHERE client_id = ? AND pairwise_sub = ?",
+    )
+    .bind(&q.client_id)
+    .bind(&q.pairwise_sub)
+    .fetch_optional(&state.db)
+    .await?;
+
+    match row {
+        Some(account_id) => Ok((
+            StatusCode::OK,
+            Json(json!({ "account_id": hex::encode(account_id) })),
+        )
+            .into_response()),
+        None => Err(ApiError::NotFound(
+            "no pairwise row for the given (client_id, pairwise_sub)".into(),
+        )),
+    }
 }
 
 /// `POST /dashboard/api/admin/clients/{id}/reject` — reject a client and

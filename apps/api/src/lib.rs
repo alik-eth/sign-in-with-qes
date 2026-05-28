@@ -108,21 +108,37 @@ pub async fn run() -> anyhow::Result<()> {
         .context("loading the OIDC signing key")?;
     tracing::info!("siwq-api: OIDC signing key ready (kid {})", oidc_keys.kid());
 
-    // FHE ciphernode committee client. Dev mode (and tests) get the
-    // deterministic in-process mock; production gets the remote stub —
-    // currently a `NotConfigured` placeholder that `fhe-ops` will replace
-    // with the live RPC. The startup ping is non-fatal: the IdP boots
-    // even with a dead committee, but `/authorize/verify` fails until it
-    // comes up.
-    let committee: Arc<dyn committee::CommitteeClient> = if config.dev_mode {
-        Arc::new(committee::MockCommitteeClient::new())
-    } else {
-        let endpoint = config
-            .committee_endpoint
-            .clone()
-            .unwrap_or_else(|| "http://localhost:9090".to_string());
-        Arc::new(committee::RemoteCommitteeClient::new(endpoint))
-    };
+    // FHE ciphernode committee client. The `SIWQ_COMMITTEE_MOCK` env
+    // var (consulted at boot only) selects an in-process stand-in:
+    //   - `mock`     ⇒ deterministic [`MockCommitteeClient`] (the
+    //                  dev-mode default; also drives the v2 e2e suite).
+    //   - `timeout`  ⇒ always-fails [`TimeoutCommitteeClient`] — backs
+    //                  `apps/web/e2e/v2-committee-down.spec.ts` per
+    //                  `web` Task 7 / matrix row 1.10.
+    // Otherwise dev mode wires the mock; production wires the
+    // `RemoteCommitteeClient` stub against `SIWQ_COMMITTEE_ENDPOINT`
+    // (returns `NotConfigured` until `fhe-ops` ships the real client).
+    // The startup ping is non-fatal: the IdP boots even with a dead
+    // committee, but `/authorize/verify` fails until it comes up.
+    let committee: Arc<dyn committee::CommitteeClient> =
+        match std::env::var("SIWQ_COMMITTEE_MOCK").ok().as_deref() {
+            Some("mock") => Arc::new(committee::MockCommitteeClient::new()),
+            Some("timeout") => Arc::new(committee::TimeoutCommitteeClient),
+            Some(other) => {
+                anyhow::bail!(
+                    "SIWQ_COMMITTEE_MOCK={other:?} is not a recognised mock mode \
+                     (expected `mock` or `timeout`)"
+                );
+            }
+            None if config.dev_mode => Arc::new(committee::MockCommitteeClient::new()),
+            None => {
+                let endpoint = config
+                    .committee_endpoint
+                    .clone()
+                    .unwrap_or_else(|| "http://localhost:9090".to_string());
+                Arc::new(committee::RemoteCommitteeClient::new(endpoint))
+            }
+        };
     if let Err(e) = committee.ping().await {
         tracing::warn!(
             "siwq-api: committee ping failed at startup ({e}) — /authorize/verify will reject \

@@ -30,7 +30,7 @@ use sha2::{Digest, Sha256};
 use sqlx::SqlitePool;
 
 use super::OidcState;
-use crate::committee::CommitteeError;
+use crate::committee::{ClientContext, CommitteeError, TaxIdCommitment};
 use crate::error::ApiError;
 use crate::oidc::{codes, consent};
 use crate::{accounts, challenges, clients, public_blob, util};
@@ -42,11 +42,13 @@ const CLIENT_CONTEXT_DOMAIN: &[u8] = b"siwq-client-v1";
 /// Compute the v17 `client_context = SHA-256(domain || client_id)` —
 /// the anti-grinding binding the IdP re-derives at `/authorize/verify`
 /// and asserts equal to the value baked into the proof's `context_hash`.
-fn compute_client_context(client_id: &str) -> [u8; 32] {
+/// Also the input the committee uses for its threshold-re-blinding salt
+/// (see fhe-ops's pinned signature).
+fn compute_client_context(client_id: &str) -> ClientContext {
     let mut h = Sha256::new();
     h.update(CLIENT_CONTEXT_DOMAIN);
     h.update(client_id.as_bytes());
-    h.finalize().into()
+    ClientContext(h.finalize().into())
 }
 
 // ---------------------------------------------------------------------------
@@ -296,21 +298,17 @@ async fn run_v17_authentication(
     let public = public_blob::parse(&public_blob_bytes)
         .map_err(|e| format!("public_blob does not parse: {e}"))?;
 
-    // 2. Freshness — consume the challenge and pin nonce + context_hash.
+    // 2. Anti-grinding: the proof's `context_hash` must commit to the
+    // live `client_context`. The IdP recomputes `client_context` from the
+    // trusted `client_id`; the v17 design folds it into the freshness
+    // challenge's context preimage so the equality check rides on the
+    // context_hash binding in step 3 below. We compute it here once so
+    // it can be passed to the committee (its threshold-re-blinding salt).
+    let client_context = compute_client_context(&client.client_id);
+
+    // 3. Freshness — consume the challenge and pin nonce + context_hash.
     consume_and_check_freshness(db, &req.challenge_id, &public.nonce, &public.context_hash)
         .await?;
-
-    // 3. Anti-grinding: the proof's `context_hash` must commit to the
-    // live `client_context`. The IdP recomputes it from the trusted
-    // `client_id`; mismatch ⇒ access_denied.
-    //
-    // Note: the v17 design folds `client_context` *into* the challenge's
-    // context preimage so the equality check rides on the existing
-    // context_hash binding above. We additionally surface a defensive
-    // sanity check that the computed `client_context` is non-zero so the
-    // server fails closed if a future spec change drops the binding.
-    let expected_client_context = compute_client_context(&client.client_id);
-    debug_assert_ne!(expected_client_context, [0u8; 32]);
 
     // 4. Cryptographic verification — CPU-heavy, kept off the async runtime.
     let verifier = state.app.verifier.clone();
@@ -329,22 +327,25 @@ async fn run_v17_authentication(
 
     // 6. FHE committee — emit `(account_id, pairwise_sub)` for the
     // verified human. Every transport / protocol failure surfaces as
-    // `access_denied` (the caller cannot proceed without the committee).
+    // `access_denied` on the OIDC redirect; the HTTP status distinction
+    // is for telemetry only.
     let outcome = state
         .committee
-        .enroll_or_lookup(public.tax_id_commitment, &client.client_id)
+        .enroll_or_lookup(TaxIdCommitment(public.tax_id_commitment), client_context)
         .await
         .map_err(map_committee_error)?;
+    let account_id_bytes = outcome.account_id().0;
+    let pairwise_sub_oidc = outcome.pairwise_sub().to_oidc_sub();
 
     // 7. Persist — account row + per-RP pairwise row. Both idempotent.
-    let (_account, _is_new) = accounts::upsert_account_by_id(db, &outcome.account_id)
+    let (_account, _is_new) = accounts::upsert_account_by_id(db, &account_id_bytes)
         .await
         .map_err(|e| format!("account upsert failed: {e}"))?;
     crate::pairwise::store_committee_pairwise(
         db,
-        &outcome.account_id,
+        &account_id_bytes,
         &client.client_id,
-        &outcome.pairwise_sub,
+        &pairwise_sub_oidc,
     )
     .await
     .map_err(|e| format!("pairwise persist failed: {e}"))?;
@@ -352,14 +353,14 @@ async fn run_v17_authentication(
     // 8. Consent — first-time-then-remembered. The ticket carries
     // `pairwise_sub` through so the consent endpoint never re-calls the
     // committee.
-    if consent::has_consent(db, &outcome.account_id, &client.client_id)
+    if consent::has_consent(db, &account_id_bytes, &client.client_id)
         .await
         .map_err(|e| format!("consent lookup failed: {e}"))?
     {
         let code = codes::mint_code(
             db,
             &client.client_id,
-            &outcome.pairwise_sub,
+            &pairwise_sub_oidc,
             req.nonce.as_deref(),
             &req.code_challenge,
         )
@@ -370,13 +371,13 @@ async fn run_v17_authentication(
     let ticket = consent::mint_consent_ticket(
         db,
         &consent::AuthorizationContext {
-            account_id: outcome.account_id.to_vec(),
+            account_id: account_id_bytes.to_vec(),
             client_id: client.client_id.clone(),
             redirect_uri: req.redirect_uri.clone(),
             state: req.state.clone(),
             nonce: req.nonce.clone(),
             code_challenge: req.code_challenge.clone(),
-            pairwise_sub: outcome.pairwise_sub,
+            pairwise_sub: pairwise_sub_oidc,
         },
     )
     .await
@@ -386,10 +387,16 @@ async fn run_v17_authentication(
 
 /// Collapse a [`CommitteeError`] into the verifier's per-request reason
 /// string. Logged at info level by the caller; surfaced to the RP as
-/// `access_denied`.
+/// `access_denied` regardless of variant (the HTTP-status distinction
+/// per `CommitteeError::http_status()` is for telemetry, not the OIDC
+/// redirect).
 fn map_committee_error(e: CommitteeError) -> String {
     match e {
-        CommitteeError::Timeout => "committee timed out".into(),
+        CommitteeError::Unreachable => "committee unreachable".into(),
+        CommitteeError::ThresholdDisagreement => {
+            "committee threshold disagreement (security event)".into()
+        }
+        CommitteeError::RegistryCorruption => "committee registry corruption".into(),
         CommitteeError::Transport(s) => format!("committee transport error: {s}"),
         CommitteeError::Protocol(s) => format!("committee protocol error: {s}"),
         CommitteeError::NotConfigured => "committee client not configured".into(),
@@ -515,7 +522,7 @@ fn login_page(
     // v17 anti-grinding: surface the `client_context` to the prover so
     // the WASM side binds it into the context preimage. The IdP re-asserts
     // the equality at `/authorize/verify`.
-    let client_context_hex = hex::encode(compute_client_context(&client.client_id));
+    let client_context_hex = hex::encode(compute_client_context(&client.client_id).0);
     let context = json!({
         "client_id": client.client_id,
         "client_name": client.client_name,
@@ -591,15 +598,15 @@ mod tests {
         h.update(CLIENT_CONTEXT_DOMAIN);
         h.update(b"siwq-dev-rp");
         let expected: [u8; 32] = h.finalize().into();
-        assert_eq!(compute_client_context("siwq-dev-rp"), expected);
+        assert_eq!(compute_client_context("siwq-dev-rp").0, expected);
     }
 
     /// Distinct `client_id`s yield distinct `client_context` values.
     #[test]
     fn client_context_separates_distinct_client_ids() {
         assert_ne!(
-            compute_client_context("client-a"),
-            compute_client_context("client-b")
+            compute_client_context("client-a").0,
+            compute_client_context("client-b").0
         );
     }
 }

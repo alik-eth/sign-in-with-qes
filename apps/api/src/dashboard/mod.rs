@@ -69,5 +69,9 @@ pub fn dashboard_router(state: DashboardState) -> Router {
             "/dashboard/api/admin/clients/{id}/reject",
             post(admin::reject),
         )
+        .route(
+            "/dashboard/api/admin/accounts/lookup-by-pairwise",
+            get(admin::lookup_by_pairwise),
+        )
         .with_state(state)
 }

@@ -23,7 +23,6 @@
 
 use std::sync::{Arc, OnceLock};
 
-use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use axum::response::Response;
@@ -34,7 +33,7 @@ use serde_json::Value;
 use tower::ServiceExt;
 
 use siwq_api::committee::{
-    CommitteeClient, CommitteeError, CommitteeOutcome, MockCommitteeClient,
+    ClientContext, CommitteeClient, MockCommitteeClient, TaxIdCommitment, TimeoutCommitteeClient,
 };
 use siwq_api::config::Config;
 use siwq_api::oidc::jwt::OidcKeys;
@@ -290,8 +289,12 @@ async fn v17_happy_path_against_mock_committee() {
     seed_challenge(&state, "chal-v17-happy").await;
     let db = state.app.db.clone();
     let public = public_blob::parse(PUBLIC_BLOB).expect("parse the fixture public blob");
-    let expected_account_id = MockCommitteeClient::derive_account_id(&public.tax_id_commitment);
-    let expected_pairwise = MockCommitteeClient::derive_pairwise_sub(&expected_account_id, CLIENT_ID);
+    let expected_tax = TaxIdCommitment(public.tax_id_commitment);
+    let expected_ctx = client_context_for(CLIENT_ID);
+    let expected_account_id = MockCommitteeClient::derive_account_id(&expected_tax);
+    let expected_pairwise =
+        MockCommitteeClient::derive_pairwise_sub(&expected_account_id, &expected_ctx);
+    let expected_oidc_sub = expected_pairwise.to_oidc_sub();
     let app = oidc::router(state);
 
     let resp = submit_proof(app.clone(), "chal-v17-happy", PUBLIC_BLOB, fixture_proof()).await;
@@ -303,21 +306,21 @@ async fn v17_happy_path_against_mock_committee() {
         .to_string();
 
     // Account row is created keyed on the committee-emitted account_id.
-    let stored_id: Vec<u8> =
-        sqlx::query_scalar("SELECT account_id FROM accounts")
-            .fetch_one(&db)
-            .await
-            .expect("an accounts row exists");
-    assert_eq!(stored_id.as_slice(), &expected_account_id);
+    let stored_id: Vec<u8> = sqlx::query_scalar("SELECT account_id FROM accounts")
+        .fetch_one(&db)
+        .await
+        .expect("an accounts row exists");
+    assert_eq!(stored_id.as_slice(), &expected_account_id.0);
 
-    // Pairwise row mirrors the committee's per-RP re-blinding.
+    // Pairwise row mirrors the committee's per-RP re-blinding (stored
+    // as the OIDC `sub` encoding — base64url-no-pad of the 32 raw bytes).
     let stored_sub: String =
         sqlx::query_scalar("SELECT pairwise_sub FROM pairwise WHERE account_id = ?")
-            .bind(&expected_account_id[..])
+            .bind(&expected_account_id.0[..])
             .fetch_one(&db)
             .await
             .expect("a pairwise row exists");
-    assert_eq!(stored_sub, expected_pairwise);
+    assert_eq!(stored_sub, expected_oidc_sub);
 
     let claims = complete_flow(app, &ticket).await;
     assert_eq!(claims["acr"], "eidas-qes");
@@ -327,11 +330,24 @@ async fn v17_happy_path_against_mock_committee() {
         "v2 advertises qes+zkp+fhe across the board",
     );
     assert_eq!(
-        claims["sub"], expected_pairwise,
+        claims["sub"].as_str(),
+        Some(expected_oidc_sub.as_str()),
         "the ID token subject is the committee-minted pairwise_sub",
     );
     assert_eq!(claims["aud"], CLIENT_ID);
     assert_eq!(claims["nonce"], "id-token-nonce");
+}
+
+/// Mirror of `apps/api/src/oidc/authorize.rs::compute_client_context`
+/// so the test can assert against the committee's expected output. The
+/// production code is private to the `oidc::authorize` module — keeping
+/// the helper in sync is a tradeoff worth its weight in test clarity.
+fn client_context_for(client_id: &str) -> ClientContext {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(b"siwq-client-v1");
+    h.update(client_id.as_bytes());
+    ClientContext(h.finalize().into())
 }
 
 // ---------------------------------------------------------------------------
@@ -444,26 +460,7 @@ async fn v17_returning_user_reuses_account_id() {
 // Test 10 — committee unreachable → access_denied, no DB writes.
 // ---------------------------------------------------------------------------
 
-/// A `CommitteeClient` whose `enroll_or_lookup` always times out — used
-/// to drive the committee-unreachable test.
-struct TimeoutCommitteeClient;
-
-#[async_trait]
-impl CommitteeClient for TimeoutCommitteeClient {
-    async fn enroll_or_lookup(
-        &self,
-        _tax_id_commitment: [u8; 32],
-        _client_id: &str,
-    ) -> Result<CommitteeOutcome, CommitteeError> {
-        Err(CommitteeError::Timeout)
-    }
-
-    async fn ping(&self) -> Result<(), CommitteeError> {
-        Err(CommitteeError::Timeout)
-    }
-}
-
-/// When the committee times out, `/authorize/verify` surfaces
+/// When the committee is unreachable, `/authorize/verify` surfaces
 /// `access_denied` and no `accounts` row is written — every later piece
 /// of the flow short-circuits.
 ///
