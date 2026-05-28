@@ -545,3 +545,100 @@ diversity matters, the Interfold project itself runs a ticket-based
 sortition pool on Sepolia (`docs.theinterfold.com/ciphernode-operators/tickets-and-sortition`)
 — buying 100 USDC of tickets onto an existing pool would be the
 lowest-cost on-ramp later. **Not Phase 2.**
+
+---
+
+## 6. Cost / risk comparison — "B done right" vs "B done badly"
+
+Per the orchestrator's refocus, the PO has chosen Path B (pivot to
+CRISP/Interfold). This section is no longer Path-A-vs-Path-B; it's
+**guardrails for not over-scoping a pivot that has a long runway and an
+R&D mandate.**
+
+### 6.1 The five scope cliffs
+
+These are the cliffs that turn "scope-managed" into "scope-runaway."
+
+| # | Cliff | Symptom | Mitigation |
+|---|---|---|---|
+| C1 | **Re-implementing QES in Interfold-shaped Noir.** | Engineer reads §3, decides Longfellow "doesn't fit" the new world, starts porting X.509/CMS/ECDSA-P-256 into the Interfold circuit lib. | Hard rule: **Longfellow stays unmodified** as the eligibility gate. The pivot is "compose," not "rewrite." Any work in Longfellow must be the v17 nullifier-fold change already planned for 5a — not a CRISP-shaped reimplementation. |
+| C2 | **Boiling the ocean on coercion resistance.** | Trying to design + build a JCJ-like fake-credentials branch as part of v2-first because the 5a spec mentions it. | JCJ is not implemented in Interfold. Inventing it is a research project, not a build. v2-first ships *enrollment uniqueness + IdP-correlation closure*. **Coercion resistance is v3 and a separate spec.** Drop it from the v2 cut. |
+| C3 | **Pulling in the Solidity bonding+slashing+sortition stack.** | Engineer follows `examples/CRISP/scripts/dev.sh`, deploys all 6 contracts (Enclave, CRISPProgram, verifiers, registries, slashing, fee token), spends weeks debugging contract deployment + ABI sync. | For self-hosted POC, the sortition/bonding contracts are **decoration**. They're load-bearing only when independent operators compete for committee slots. Phase 2 spec should pin "operator selection = config-file static list" (no sortition contract needed). Slashing/bonding can be stubbed. Skips ~17.5k LOC of Solidity from the critical path. |
+| C4 | **RISC Zero in production mode.** | "Let's just enable real proofs" → suddenly the spec needs Boundless market integration, Pinata IPFS, Sepolia ETH for proof requests. Days disappear. | `risc0_dev_mode: 1` for all of v2-first. The IdP is the trust root in our model; we don't need EVM-verifiable tally proofs because there's no on-chain consumer. §5.4 explains. RISC Zero stays in the codebase but is never executed in real-prove mode. |
+| C5 | **Following the Interfold rename mid-pivot.** | The upstream renames packages from `enclave-*` to `interfold-*`, our fork drifts, merge conflicts proliferate. | Pin the fork commit. Take one well-defined rebase per quarter, not "stay current." Document the upstream commit we forked from in our README. |
+
+### 6.2 Scope-managed v2-first (what we should aim for)
+
+| Component | LOC budget | Source | Owner |
+|---|---|---|---|
+| Fork of `gnosisguild/enclave` @ `a817b886` | inherited | upstream | infrastructure |
+| Strip `examples/CRISP/`, `templates/`, `crisp-contracts/`, `*-dashboard/`, `*-react/` from the fork | -negative LOC | n/a | scout (Phase 2 Task 1) |
+| Stub sortition+bonding+slashing (config-file static committee) | ~200 LOC Rust/TS | new | rust-core |
+| New `siwq-enrollment` Noir circuit | ~300 LOC Noir | new | circuits |
+| New `apps/api` enrollment endpoint + ciphernode-talking client | ~1500 LOC Rust | new | rust-core |
+| Modify Longfellow v17 login circuit: `enrolled_secret` instead of `tax_id` as nullifier source | ~50 LOC Noir change | modify | circuits |
+| Citizen-side `enrolled_secret` storage (passkey/wallet) | ~500 LOC TS | new | web |
+| Self-host 5 ciphernodes on Fly (one org, real-FHE, dev-mode RISC0) | infra config only | n/a | rust-core + integrate |
+| **Total net-new code** | **~2 500-3 000 LOC** + inherited Interfold stack | | |
+
+This is comparable in scale to 5a as currently spec'd, plus the inherited
+Interfold stack — but the inherited code is *not maintained by us* in the
+long run if we play the fork discipline right.
+
+### 6.3 Scope-runaway v2-first (what we must not do)
+
+| Anti-pattern | LOC blast radius |
+|---|---|
+| Port X.509+CMS+ECDSA-P-256 into Interfold-shaped Noir to "fit the new world" | +15-25k LOC Noir, 3+ months |
+| Implement JCJ fake-credentials end-to-end | +5-10k LOC Noir + Rust, 2+ months, plus a research spike |
+| Deploy + maintain the full bonding/slashing/sortition Solidity stack | +17.5k LOC Solidity (inherited) maintenance burden, weeks of debugging at each upstream update |
+| Real RISC Zero proving + Boundless integration | +Boundless wallet ops, Pinata storage, per-proof cost, multi-week stand-up |
+| Track Interfold upstream commit-by-commit | rolling merge conflicts, no quarter-by-quarter cadence |
+
+If any of these creep into v2-first, the pivot blows past 5a's ~3-week
+budget without delivering more privacy than 5a would have.
+
+### 6.4 Reversibility check
+
+If v2-first turns out to be the wrong call, can we walk it back?
+
+- **Code:** the Longfellow v16 → v17 nullifier-fold change is a small,
+  well-isolated edit. Reverting v2 and shipping 5a-as-spec is a one-week
+  task at any point before launch.
+- **Infrastructure:** self-hosted ciphernodes are disposable (Fly machines).
+  No physical key ceremony to undo.
+- **Schema:** if both 5a and v2 use the same 197-byte blob layout (per the
+  5a spec's claim and §3.4 above), the IdP can verify either flavour without
+  schema migration.
+- **Conclusion:** reversibility is **high**. The PO's choice of B is
+  appropriate for R&D mode precisely because Path A is recoverable mid-build.
+
+### 6.5 License + maintenance compatibility (orchestrator-requested addendum)
+
+- **License:** LGPL-3.0+ (per `/tmp/crisp/LICENSE.md`). Fork-friendly for
+  derivative works. Linking from a separate codebase is permitted under
+  LGPL's lesser-copyleft. siwq's existing `crates/p7s`, `crates/longfellow`,
+  `apps/api` keep their existing licenses (presumably the project's own
+  license; not affected). Direct modifications of Interfold-derived code in
+  our fork must be released under LGPL-3.0+ if redistributed. **No
+  blocking license issue.**
+- **Contributor agreement:** `CONTRIBUTING.md` says "we won't force external
+  contributors to follow this verbatim" — i.e., no CLA, friendly to outside
+  contributions and forks. Conventional Commits is preferred but not
+  required.
+- **Maintenance signal:**
+  - Last commit: 2026-05-28 (same day as this recon).
+  - PR throughput (last 30 days via `gh api repos/gnosisguild/enclave/pulls`):
+    ~15 merged, ~1 open. Active.
+  - External contributor `zahrajavar` had a PR merged 6 days ago
+    (`feat: optimize circuits with u64 modular arithmetic`). Outside
+    contributions are accepted in days, not weeks. **Maintenance signal is
+    strong.**
+  - Issue-tracker triage cadence: not checked in this recon. Worth a
+    follow-up if siwq plans to file upstream issues.
+- **"Starter for forking"-ness:** `templates/default/` is the explicit
+  scaffolding template, with its own README ("complete development
+  environment for building and testing applications with FHE" without
+  copying core contracts). **This is what siwq should fork**, not
+  `examples/CRISP/`. The CRISP example is a *demonstration*, the template
+  is the *starter*.
