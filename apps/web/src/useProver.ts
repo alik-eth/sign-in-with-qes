@@ -188,11 +188,9 @@ export function useProver(ctx: OidcContext): UseProver {
     setState({ ...INITIAL, status: 'preparing' });
 
     try {
-      // 1. Fresh QES challenge from the IdP.
-      const challenge: Challenge = await requestChallenge(
-        ctx.challenge_url,
-        ctx.client_id,
-      );
+      // 1. Fresh QES challenge from the IdP. v2 — no client_id arg; the
+      //    per-RP gate is bound via the island's `client_context` field.
+      const challenge: Challenge = await requestChallenge(ctx.challenge_url);
 
       // 2. Assemble the fresh 4-field binding JSON for this login.
       const { bytes: bindingBytes } = await buildBindingJson({ challenge });

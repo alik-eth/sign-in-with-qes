@@ -34,22 +34,15 @@ async function readApiError(res: Response): Promise<string> {
 
 /**
  * Request a fresh QES challenge from the IdP (`challenge_url` from the OIDC
- * context). Throws if the IdP is unreachable or errors. Passing `clientId`
- * tells the server which RP is asking, so the IdP can pin per-RP context on
- * the challenge row.
+ * context). Throws if the IdP is unreachable or errors. v2 collapses the
+ * `/auth/challenge` request body to empty — the IdP no longer routes on a
+ * `client_id` field (per-RP context is now bound entirely through the
+ * `#siwq-oidc-context` island's `client_context`).
  */
 export async function requestChallenge(
   challengeUrl: string,
-  clientId?: string,
 ): Promise<Challenge> {
-  const init: RequestInit = clientId
-    ? {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ client_id: clientId }),
-      }
-    : { method: 'POST' };
-  const res = await fetch(challengeUrl, init);
+  const res = await fetch(challengeUrl, { method: 'POST' });
   if (!res.ok) throw new Error(`challenge request failed (HTTP ${res.status})`);
   return (await res.json()) as Challenge;
 }
