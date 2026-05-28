@@ -62,6 +62,22 @@ static TESTANCHOR_A_ROOT_DER: &[u8] = include_bytes!(concat!(
     "/trusted/testanchor-a-root.der"
 ));
 
+/// UA QTSP "DIIA" intermediate (serial UA-43395033-2311), 2022-2027.
+/// Issues end-user Diia QES on P-256 / ECDSA-SHA256. Anchored directly:
+/// path validation terminates here rather than at the Ukrainian CCA root,
+/// pending a separate CCA-root import.
+static DIIA_QTSP_2311_DER: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/trusted/diia-qtsp-2311.der"
+));
+
+/// UA QTSP "DIIA" intermediate (serial UA-43395033-2503), 2025-2030.
+/// Forward-compat anchor for Diia QES issued under the 2503 rotation.
+static DIIA_QTSP_2503_DER: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/trusted/diia-qtsp-2503.der"
+));
+
 /// Why an `issuer_pk` failed validation. Logged server-side; the client
 /// only ever sees a generic "issuer not trusted".
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -145,10 +161,18 @@ pub struct TrustedList {
 impl TrustedList {
     /// Build the default trusted list from the embedded, hand-curated set.
     ///
-    /// Today: the TestAnchorA QTSP root. An EUTL/LOTL importer would
-    /// replace this constructor's inputs with the real EU trusted list.
+    /// Today: TestAnchorA (fixtures) + DIIA QTSP intermediates (real UA Diia
+    /// end-user certs). An EUTL/LOTL importer would replace these with the
+    /// full EU trusted list and anchor at the Ukrainian CCA root upstream.
     pub fn embedded_default() -> anyhow::Result<Self> {
-        Self::from_ders(&[("TestAnchorA QTSP Root", TESTANCHOR_A_ROOT_DER)], &[])
+        Self::from_ders(
+            &[
+                ("TestAnchorA QTSP Root", TESTANCHOR_A_ROOT_DER),
+                ("DIIA QTSP (UA-43395033-2311)", DIIA_QTSP_2311_DER),
+                ("DIIA QTSP (UA-43395033-2503)", DIIA_QTSP_2503_DER),
+            ],
+            &[],
+        )
     }
 
     /// Build a trusted list from DER certificates.
