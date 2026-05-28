@@ -57,11 +57,8 @@ pub async fn pending(
         String,
         Option<String>,
         Option<String>,
-        String,
-        bool,
     )> = sqlx::query_as(
-        "SELECT client_id, client_name, redirect_uris, logo_uri, operator_email,
-                mode, require_adulthood
+        "SELECT client_id, client_name, redirect_uris, logo_uri, operator_email
          FROM relying_parties WHERE status = 'pending' ORDER BY created_at",
     )
     .fetch_all(&state.db)
@@ -70,15 +67,7 @@ pub async fn pending(
     let clients = rows
         .into_iter()
         .map(
-            |(
-                client_id,
-                client_name,
-                redirect_uris_json,
-                logo_uri,
-                operator_email,
-                mode,
-                require_adulthood,
-            )| {
+            |(client_id, client_name, redirect_uris_json, logo_uri, operator_email)| {
                 let redirect_uris: Vec<String> = serde_json::from_str(&redirect_uris_json)
                     .map_err(|e| ApiError::Internal(format!("malformed redirect_uris: {e}")))?;
                 Ok::<Value, ApiError>(json!({
@@ -88,8 +77,6 @@ pub async fn pending(
                     "logo_uri": logo_uri,
                     "operator_email": operator_email,
                     "status": "pending",
-                    "mode": mode,
-                    "require_adulthood": require_adulthood,
                 }))
             },
         )

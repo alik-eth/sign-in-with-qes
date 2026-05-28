@@ -1,11 +1,11 @@
 //! SQLite connection pool and schema migration.
 //!
 //! The schema backs the OpenID Connect provider. `accounts` is keyed on
-//! `account_key = HMAC-SHA256(pepper, enroll_nullifier)` — the raw
-//! `enroll_nullifier` is never stored — and that key still enforces
-//! "1 human = 1 account". `relying_parties`, per-RP `pairwise` subjects,
-//! single-use `authorization_codes`, and `access_tokens` complete the
-//! OIDC data model.
+//! `account_id` — a 256-bit random identifier emitted by the FHE
+//! ciphernode committee — which enforces "1 human = 1 account" without
+//! the IdP ever seeing tax-ID-derived material at rest. `relying_parties`,
+//! per-RP `pairwise` subjects, single-use `authorization_codes`, and
+//! `access_tokens` complete the OIDC data model.
 
 use std::str::FromStr;
 use std::time::Duration;
@@ -33,11 +33,18 @@ use sqlx::SqlitePool;
 /// (the per-login pinned date, NULL for a non-adulthood challenge). For the
 /// same reason, 3a→3b is a hard fork too: a stale 3a database file must be
 /// **deleted**, not migrated.
+///
+/// v2 drops the `relying_parties.mode` column (3a deletion) and
+/// `relying_parties.require_adulthood` column (3b deletion — adulthood
+/// re-enters on top of v2 in a later spec). The `accounts` table is
+/// re-keyed from `account_key BLOB` (peppered HMAC) onto `account_id BLOB`
+/// (committee-emitted, 256-bit random); `pairwise` and `consents` follow.
+/// `challenges.reference_date` is dropped (adult deletion). For the same
+/// reason as every prior schema change, 3b→v2 is a hard fork: a stale 3b
+/// database file must be **deleted**, not migrated.
 const MIGRATIONS: &[&str] = &[
     // Issued, single-use authentication challenges. The QES proof inside
-    // the OIDC `/authorize` flow still binds a fresh nonce + context. 3b
-    // adds `reference_date` — the per-login `YYYYMMDD u32` IdP pin for an
-    // adulthood client, NULL otherwise.
+    // the OIDC `/authorize` flow still binds a fresh nonce + context.
     "CREATE TABLE IF NOT EXISTS challenges (
         id              TEXT    PRIMARY KEY,
         nonce           BLOB    NOT NULL,
@@ -45,17 +52,14 @@ const MIGRATIONS: &[&str] = &[
         context_hash    BLOB    NOT NULL,
         created_at      INTEGER NOT NULL,
         expires_at      INTEGER NOT NULL,
-        consumed        INTEGER NOT NULL DEFAULT 0,
-        reference_date  INTEGER
+        consumed        INTEGER NOT NULL DEFAULT 0
     )",
     // Registered OIDC relying parties. `redirect_uris` is a JSON array of
     // exact-match URIs; `client_secret` NULL ⇒ a public (PKCE-only) client.
     // 2b: an RP is self-registered by an operator and starts `pending` —
-    // only an `approved` RP may run the `/authorize` flow. 3a: `mode`
-    // selects the verification mode — `regular` (enroll_nullifier /
-    // uniqueness / account) or `privacy` (personhood-only). 3b:
-    // `require_adulthood` is the orthogonal Proof-of-Adulthood toggle,
-    // immutable after creation.
+    // only an `approved` RP may run the `/authorize` flow. v2 collapsed
+    // the per-RP `mode` enum and the Proof-of-Adulthood toggle — every RP
+    // runs the single v17 verification path.
     "CREATE TABLE IF NOT EXISTS relying_parties (
         client_id         TEXT    PRIMARY KEY,
         client_name       TEXT    NOT NULL,
@@ -65,9 +69,7 @@ const MIGRATIONS: &[&str] = &[
         status            TEXT    NOT NULL DEFAULT 'pending',   -- pending | approved | rejected
         operator_email    TEXT,
         logo_uri          TEXT,
-        rejection_reason  TEXT,
-        mode              TEXT    NOT NULL DEFAULT 'regular',   -- regular | privacy
-        require_adulthood BOOLEAN NOT NULL DEFAULT 0
+        rejection_reason  TEXT
     )",
     // One row per human. `account_key` = HMAC-SHA256(pepper, enroll_nullifier)
     // — the raw enroll_nullifier is never stored. The "1 human = 1 account"
