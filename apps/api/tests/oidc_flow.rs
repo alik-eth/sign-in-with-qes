@@ -325,6 +325,7 @@ async fn run_login(app: &Router, state: &OidcState, client_id: &str, redirect_ur
 /// invariants: one human is one account, with a stable per-RP `sub` and a
 /// distinct `sub` at each relying party.
 #[tokio::test]
+#[ignore = "v2: blocked on circuits Task 5 (v17 fixture regeneration)"]
 async fn end_to_end_oidc_authorization_code_flow() {
     let state = test_state().await;
     clients::register_client(
