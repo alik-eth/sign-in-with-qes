@@ -16,6 +16,7 @@ import {
 } from 'react';
 import {
   adminApprove,
+  adminCommitteeStatus,
   adminPending,
   adminReject,
   createClient,
@@ -25,8 +26,10 @@ import {
   requestMagicLink,
   rotateSecret,
   whoami,
+  type Ciphernode,
   type Client,
   type ClientStatus,
+  type CommitteeStatus,
   type CreatedClient,
   type PendingClient,
 } from './api';
@@ -565,6 +568,100 @@ function PendingCard({
   );
 }
 
+/* ── committee status panel (v2) ────────────────────────────────────────── */
+
+/** Render a short relative-time string for "last seen working: …". */
+function formatRelative(unixSeconds: number, nowMs: number): string {
+  const deltaMs = Math.max(0, nowMs - unixSeconds * 1000);
+  const sec = Math.floor(deltaMs / 1000);
+  if (sec < 5) return 'just now';
+  if (sec < 60) return `${sec}s ago`;
+  const min = Math.floor(sec / 60);
+  if (min < 60) return `${min} min ago`;
+  const hr = Math.floor(min / 60);
+  if (hr < 24) return `${hr} h ago`;
+  const days = Math.floor(hr / 24);
+  return `${days} d ago`;
+}
+
+/** "1.2 s", "340 ms" — for the per-node `last_seen_ms` last-heartbeat. */
+function formatHeartbeat(ms: number): string {
+  if (ms < 1000) return `${ms} ms`;
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)} s`;
+  const min = Math.floor(ms / 60_000);
+  return `${min} min`;
+}
+
+/** Coarse health verdict for the panel header — derived from per-node status. */
+function committeeHealth(c: CommitteeStatus): 'healthy' | 'degraded' | 'down' {
+  const [threshold] = c.committee_threshold;
+  const online = c.ciphernodes.filter((n) => n.status === 'online').length;
+  if (online === c.ciphernodes.length) return 'healthy';
+  if (online >= threshold) return 'degraded';
+  return 'down';
+}
+
+function CiphernodeRow({ node }: { node: Ciphernode }) {
+  return (
+    <li className={`ciphernode ciphernode--${node.status}`}>
+      <div className="ciphernode-head">
+        <code className="ciphernode-id">{node.id}</code>
+        <span className={`badge badge--${node.status}`}>{node.status}</span>
+      </div>
+      <div className="ciphernode-meta">
+        <code className="ciphernode-url">{node.url}</code>
+        <span className="ciphernode-heartbeat">
+          last heartbeat {formatHeartbeat(node.last_seen_ms)}
+        </span>
+      </div>
+    </li>
+  );
+}
+
+function CommitteeStatusPanel({ status }: { status: CommitteeStatus }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    // Tick the "last seen working" timestamp every 10 s — cheap, no fetch.
+    const id = window.setInterval(() => setNow(Date.now()), 10_000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const [threshold, total] = status.committee_threshold;
+  const health = committeeHealth(status);
+
+  return (
+    <section className="panel">
+      <h2 className="panel-title">
+        Privacy committee
+        <span className={`badge badge--${health}`}>{health}</span>
+      </h2>
+      <p className="muted">
+        The FHE committee that re-blinds <code>tax_id_ciphertext</code> into a
+        per-RP <code>pairwise_sub</code>. Threshold {threshold} of {total}.
+      </p>
+
+      <dl className="committee-meta">
+        <div className="meta-row">
+          <dt>Last successful round</dt>
+          <dd>{formatRelative(status.last_successful_round_unix, now)}</dd>
+        </div>
+        <div className="meta-row">
+          <dt>Committee pubkey</dt>
+          <dd>
+            <code>{status.committee_pubkey_fingerprint}</code>
+          </dd>
+        </div>
+      </dl>
+
+      <ul className="ciphernode-list">
+        {status.ciphernodes.map((node) => (
+          <CiphernodeRow key={node.id} node={node} />
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 /* ── signed-in console ──────────────────────────────────────────────────── */
 
 function Section({
@@ -590,14 +687,20 @@ function Section({
 function Console({ email }: { email: string }) {
   const [clients, setClients] = useState<Client[] | null>(null);
   const [pending, setPending] = useState<PendingClient[] | null>(null);
+  const [committee, setCommittee] = useState<CommitteeStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const reload = useCallback(async () => {
     setError(null);
     try {
-      const [own, queue] = await Promise.all([listClients(), adminPending()]);
+      const [own, queue, committeeStatus] = await Promise.all([
+        listClients(),
+        adminPending(),
+        adminCommitteeStatus(),
+      ]);
       setClients(own);
       setPending(queue);
+      setCommittee(committeeStatus);
     } catch (err) {
       setError(String((err as Error)?.message ?? err));
     }
@@ -672,6 +775,8 @@ function Console({ email }: { email: string }) {
             )}
           </Section>
         )}
+
+        {committee !== null && <CommitteeStatusPanel status={committee} />}
       </main>
     </>
   );

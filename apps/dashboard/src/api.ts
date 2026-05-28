@@ -165,3 +165,58 @@ export async function adminReject(id: string, reason: string): Promise<void> {
   );
   if (!res.ok) throw new Error(await readError(res));
 }
+
+/* ── committee status (v2) ─────────────────────────────────────────────── */
+
+/** Operational status of a single ciphernode in the privacy committee. */
+export type CiphernodeStatus = 'online' | 'offline' | 'degraded';
+
+/** A single ciphernode entry in the committee-status view. */
+export interface Ciphernode {
+  id: string;
+  url: string;
+  status: CiphernodeStatus;
+  /** Wall-clock ms since the last heartbeat from this node. */
+  last_seen_ms: number;
+}
+
+/**
+ * Snapshot of the FHE privacy committee's operational state, surfaced in the
+ * admin console (`GET /dashboard/api/admin/committee/status`).
+ *
+ * In R&D mode the PO operates all 5 ciphernodes and this view is the operator's
+ * only health signal in the absence of external monitoring. Per the v2 spec
+ * §"Reuse and structure" and team-lead's approved payload.
+ *
+ * `committee_threshold` is `[t, n]` — `t` of `n` nodes required to decrypt.
+ * `last_successful_round_unix` lets the panel render "last seen working: 2
+ * minutes ago" without deriving it from per-node `last_seen_ms` values.
+ */
+export interface CommitteeStatus {
+  /** `[threshold, totalNodes]` — e.g. `[3, 5]` for 3-of-5. */
+  committee_threshold: [number, number];
+  ciphernodes: Ciphernode[];
+  /** Short fingerprint of the committee's BFV public key, for visual ID. */
+  committee_pubkey_fingerprint: string;
+  /**
+   * Unix seconds of the last successful committee round (proof verify +
+   * decrypt). Used to render a single "last seen working" timestamp.
+   */
+  last_successful_round_unix: number;
+}
+
+/**
+ * Fetch the committee-status snapshot for the admin panel. Returns `null`
+ * when:
+ *
+ *   - the caller is not an admin (`403`) — non-admins see no committee panel.
+ *   - the endpoint is not yet wired (`404`) — graceful pre-rust-core state.
+ *
+ * The dashboard uses `null` to decide whether to render the panel at all, so
+ * the dashboard build stays green before rust-core ships the endpoint.
+ */
+export async function adminCommitteeStatus(): Promise<CommitteeStatus | null> {
+  const res = await fetch(`${BASE}/api/admin/committee/status`);
+  if (res.status === 403 || res.status === 404) return null;
+  return jsonOrThrow<CommitteeStatus>(res);
+}
