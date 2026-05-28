@@ -1,5 +1,5 @@
 app = "siwq-discord-bot"
-primary_region = "fra"
+primary_region = "ams"
 
 [build]
   dockerfile = "apps/bot-discord/Dockerfile"
