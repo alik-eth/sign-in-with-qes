@@ -39,10 +39,6 @@ pub mod mac;
 pub(crate) mod mac_witness;
 pub mod params;
 pub mod parser;
-/// p7s privacy verification-mode variant (3a, schema 17).
-pub mod privacy;
-/// p7s adulthood variants — schemas 18 (regular+adult) / 19 (privacy+adult).
-pub mod adult;
 #[cfg(feature = "prover")]
 pub(crate) mod preimages;
 pub mod proof;

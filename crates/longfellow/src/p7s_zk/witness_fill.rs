@@ -97,13 +97,10 @@ pub(crate) fn append_hash_private_region(
     out: &mut Vec<Field2_128>,
     wit: &ParsedWitness,
     ap: &[Field2_128; TOTAL_MAC_VALUES],
-    derive_enroll_nullifier: bool,
-    unzr_offset_in_tbs: Option<u32>,
 ) -> HashSideShaWitnesses {
     // `out` is the public-input region only on entry — `HASH_PUB_TOTAL`
-    // wires for v16, `HASH_PUB_TOTAL_PRIVACY` for the privacy variant
-    // (3a). The prover's `w_hash.len() == num_inputs()` check is the
-    // authoritative length gate once this returns.
+    // wires for v16. The prover's `w_hash.len() == num_inputs()` check
+    // is the authoritative length gate once this returns.
 
     // Step 4-6 — context SHA witness.
     let context_real = &wit.context[..wit.context_len as usize];
@@ -182,26 +179,13 @@ pub(crate) fn append_hash_private_region(
         CERT_TBS_LEN_BITS,
     );
 
-    // 3b — Plan Task 3. Adult variants (schemas 18 / 19) push
-    // `unzr_offset_in_tbs` here, as an 11-bit `vinput` (same width as
-    // the subject offsets above — `kCertTbsLenBits = 11`). Wire-
-    // declaration order per crypto-dev's #66 Step-5 contract:
-    //   subject_sn_offset → subject_dn_start_offset → unzr_offset_in_tbs
-    //   → (v18 only) enroll_nullifier preimage → (v19 only) MAC ap.
-    if let Some(off) = unzr_offset_in_tbs {
-        push_uint(out, u64::from(off), CERT_TBS_LEN_BITS);
-    }
-
     // v16 (remove the passkey): the per-app `nullifier` and the
     // `enroll_commit` SHA witnesses are gone — the hash circuit no
     // longer derives either output.
 
     // Step 33-34 — enroll_nullifier SHA witness (v13: variable-length
     // stable_id; L is read from the anchor inside `extract_stable_id`).
-    // Skipped by the privacy variant (3a): the privacy circuit keeps
-    // the natural-person serialNumber validation but derives no
-    // `enroll_nullifier`, so it carries no SHA preimage witness.
-    if derive_enroll_nullifier {
+    {
         let stable_id = crate::p7s_zk::preimages::extract_stable_id(
             &wit.cert_tbs,
             wit.subject_sn_offset_in_tbs as usize,

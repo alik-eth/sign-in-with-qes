@@ -29,76 +29,14 @@ use anyhow::{Context, Result, anyhow};
 /// so this only affects on-disk size.
 const ZSTD_LEVEL: i32 = 19;
 
-/// The four p7s circuit variants `circuit-tool` knows how to dump.
-///
-/// `(mode, adulthood)` selector — `mode` is `Regular` or `Privacy` (the
-/// 3a verification mode), `adulthood` is on or off (the 3b Proof of
-/// Adulthood layer). Each variant has its own committed asset, FFI
-/// dump entry, and smoke path; all four share the v16 sig-circuit
-/// layout (Fp256Base, npub 1155).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Variant {
-    /// v16 — schema 16, the base regular circuit.
-    Regular,
-    /// 3a — schema 17, no `enroll_nullifier` public output.
-    Privacy,
-    /// 3b — schema 18, v16 + adulthood invariant + `reference_date`.
-    RegularAdult,
-    /// 3b — schema 19, 3a privacy + adulthood invariant + `reference_date`.
-    PrivacyAdult,
-}
+/// Asset file name (under `crates/longfellow/circuits/`).
+const ASSET_FILE_NAME: &str = "p7s_circuit.bin.zst";
 
-impl Variant {
-    /// Map the orthogonal `(--privacy, --adult)` flag pair to the
-    /// concrete variant.
-    fn from_flags(privacy: bool, adult: bool) -> Self {
-        match (privacy, adult) {
-            (false, false) => Variant::Regular,
-            (true, false) => Variant::Privacy,
-            (false, true) => Variant::RegularAdult,
-            (true, true) => Variant::PrivacyAdult,
-        }
-    }
-
-    /// Human-readable label for log lines (`circuit-tool: invoking … {variant}`).
-    fn label(self) -> &'static str {
-        match self {
-            Variant::Regular => "regular (v16)",
-            Variant::Privacy => "privacy (3a, v17)",
-            Variant::RegularAdult => "regular+adult (3b, v18)",
-            Variant::PrivacyAdult => "privacy+adult (3b, v19)",
-        }
-    }
-
-    /// Name of the extern-"C" dump entry that backs this variant.
-    /// Used purely for log messages — the actual dispatch routes
-    /// through [`dump::dump_raw_circuit`] etc.
-    fn dump_entry(self) -> &'static str {
-        match self {
-            Variant::Regular => "p7s_dump_circuits",
-            Variant::Privacy => "p7s_dump_privacy_circuits",
-            Variant::RegularAdult => "p7s_dump_adult_circuits",
-            Variant::PrivacyAdult => "p7s_dump_privacy_adult_circuits",
-        }
-    }
-
-    /// Asset file name (under `crates/longfellow/circuits/`) that
-    /// `--in-place` targets for this variant.
-    fn asset_file_name(self) -> &'static str {
-        match self {
-            Variant::Regular => "p7s_circuit.bin.zst",
-            Variant::Privacy => "p7s_circuit_privacy.bin.zst",
-            Variant::RegularAdult => "p7s_circuit_adult.bin.zst",
-            Variant::PrivacyAdult => "p7s_circuit_privacy_adult.bin.zst",
-        }
-    }
-
-    /// Absolute path of the committed asset for this variant.
-    fn committed_asset_path(self) -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../longfellow/circuits/")
-            .join(self.asset_file_name())
-    }
+/// Absolute path of the committed asset.
+fn committed_asset_path() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../longfellow/circuits/")
+        .join(ASSET_FILE_NAME)
 }
 
 fn print_usage() {
@@ -107,20 +45,11 @@ fn print_usage() {
          \n\
          USAGE:\n    \
              cargo run -p circuit-tool -- (--out <FILE> | --in-place)\n                                          \
-             [--privacy] [--adult] [--no-verify]\n\
+             [--no-verify]\n\
          \n\
          OPTIONS:\n    \
              --out <FILE>   Write the regenerated .bin.zst to FILE.\n    \
-             --in-place     Overwrite the committed asset for the selected\n                   \
-             variant (v16 / privacy / adult / privacy+adult).\n    \
-             --privacy      Regenerate the 3a PRIVACY circuit variant\n                   \
-             (schema 17). With --adult, selects the 3b PRIVACY+ADULT\n                   \
-             variant (schema 19). The smoke test runs the matching\n                   \
-             prove + verify path.\n    \
-             --adult        Regenerate the 3b REGULAR+ADULT circuit\n                   \
-             variant (schema 18). With --privacy, selects the 3b\n                   \
-             PRIVACY+ADULT variant (schema 19). The smoke test for\n                   \
-             adult variants requires the Task 3 adult Rust host.\n    \
+             --in-place     Overwrite the committed v17 asset.\n    \
              --verify       Run the reload + prove/verify smoke test\n                   \
              (default on; requires the `smoke-test` feature).\n    \
              --no-verify    Skip the smoke test (faster, but the\n                   \
@@ -138,9 +67,6 @@ enum Output {
 struct Args {
     output: Output,
     verify: bool,
-    /// The `(mode, adulthood)` variant selected by the orthogonal
-    /// `--privacy` / `--adult` flags.
-    variant: Variant,
 }
 
 /// Parse argv. `Ok(None)` means "usage was requested, exit cleanly".
@@ -149,15 +75,11 @@ fn parse_args() -> Result<Option<Args>> {
     let mut in_place = false;
     // Default: verify on iff the smoke-test feature is compiled in.
     let mut verify = cfg!(feature = "smoke-test");
-    let mut privacy = false;
-    let mut adult = false;
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "--help" | "-h" => return Ok(None),
             "--in-place" => in_place = true,
-            "--privacy" => privacy = true,
-            "--adult" => adult = true,
             "--verify" => verify = true,
             "--no-verify" => verify = false,
             "--out" => {
@@ -179,11 +101,7 @@ fn parse_args() -> Result<Option<Args>> {
         (Some(p), false) => Output::File(p),
         (None, true) => Output::InPlace,
     };
-    Ok(Some(Args {
-        output,
-        verify,
-        variant: Variant::from_flags(privacy, adult),
-    }))
+    Ok(Some(Args { output, verify }))
 }
 
 /// Compare the freshly dumped circuit against the committed asset and
@@ -258,24 +176,14 @@ fn run() -> Result<()> {
             return Ok(());
         }
     };
-    let committed = args.variant.committed_asset_path();
+    let committed = committed_asset_path();
     let dest = match &args.output {
         Output::File(p) => p.clone(),
         Output::InPlace => committed.clone(),
     };
 
-    let entry = args.variant.dump_entry();
-    let raw = match args.variant {
-        Variant::Regular => dump::dump_raw_circuit(),
-        Variant::Privacy => dump::dump_raw_privacy_circuit(),
-        Variant::RegularAdult => dump::dump_raw_adult_circuit(),
-        Variant::PrivacyAdult => dump::dump_raw_privacy_adult_circuit(),
-    };
-    eprintln!(
-        "circuit-tool: invoking C++ {entry} ({}) ...",
-        args.variant.label()
-    );
-    let raw = raw.context("dump circuit via FFI")?;
+    eprintln!("circuit-tool: invoking C++ p7s_dump_circuits (v17) ...");
+    let raw = dump::dump_raw_circuit().context("dump circuit via FFI")?;
     eprintln!(
         "circuit-tool: raw circuit = {} bytes (hash circuit + sig circuit)",
         raw.len()
@@ -293,16 +201,7 @@ fn run() -> Result<()> {
                 "circuit-tool: running reload + prove/verify smoke test \
                  (slow — full ECDSA proving) ..."
             );
-            match args.variant {
-                Variant::Regular => smoke::smoke_test(&raw)
-                    .context("smoke test on regenerated regular circuit")?,
-                Variant::Privacy => smoke::privacy_smoke_test(&raw)
-                    .context("privacy smoke test on regenerated circuit")?,
-                Variant::RegularAdult => smoke::adult_smoke_test(&raw)
-                    .context("adult smoke test on regenerated regular+adult circuit")?,
-                Variant::PrivacyAdult => smoke::privacy_adult_smoke_test(&raw)
-                    .context("privacy+adult smoke test on regenerated circuit")?,
-            }
+            smoke::smoke_test(&raw).context("smoke test on regenerated circuit")?;
             eprintln!("circuit-tool: smoke test PASSED (reload + prove + verify).");
         }
         #[cfg(not(feature = "smoke-test"))]

@@ -17,17 +17,6 @@
 /// and v16 blobs are mutually rejected at the parser version gate.
 pub const BLOB_SCHEMA_VERSION: u32 = 16;
 
-/// 3b — Plan Task 3. Wire-format schema version of the **regular+adult**
-/// (v18) blobs / proof. Distinct from v16/17/19 so a non-matching proof
-/// is rejected at the version gate. Mirror of C++ `kBlobSchemaVersion`
-/// in `vendor/longfellow-zk/lib/circuits/p7s/p7s_zk_adult.cc`.
-pub const BLOB_SCHEMA_VERSION_ADULT: u32 = 18;
-
-/// 3b — Plan Task 3. Wire-format schema version of the **privacy+adult**
-/// (v19) blobs / proof. Mirror of C++ `kBlobSchemaVersion` in
-/// `vendor/longfellow-zk/lib/circuits/p7s/p7s_zk_privacy_adult.cc`.
-pub const BLOB_SCHEMA_VERSION_PRIVACY_ADULT: u32 = 19;
-
 // ---- signed_content / context bounds ----
 
 /// Maximum `signed_content` byte length (raw, before SHA padding).

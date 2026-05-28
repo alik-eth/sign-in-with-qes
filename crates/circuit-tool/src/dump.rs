@@ -15,38 +15,6 @@ extern "C" {
         sig_out: *mut *mut u8,
         sig_len_out: *mut usize,
     ) -> i32;
-    // 3a privacy circuit variant — extern-"C" entry in
-    // `vendor/longfellow-zk/lib/circuits/p7s/p7s_zk_privacy.cc`. Same
-    // four-out-param shape as `p7s_dump_circuits`; emits the privacy
-    // (schema-17, no `enroll_nullifier`) hash + sig circuits.
-    fn p7s_dump_privacy_circuits(
-        hash_out: *mut *mut u8,
-        hash_len_out: *mut usize,
-        sig_out: *mut *mut u8,
-        sig_len_out: *mut usize,
-    ) -> i32;
-    // 3b regular+adult circuit variant — extern-"C" entry in
-    // `vendor/longfellow-zk/lib/circuits/p7s/p7s_zk_adult.cc`. Emits
-    // the schema-18 hash circuit (v16 + adulthood invariant +
-    // `reference_date` public input) followed by the v16-identical
-    // sig circuit.
-    fn p7s_dump_adult_circuits(
-        hash_out: *mut *mut u8,
-        hash_len_out: *mut usize,
-        sig_out: *mut *mut u8,
-        sig_len_out: *mut usize,
-    ) -> i32;
-    // 3b privacy+adult circuit variant — extern-"C" entry in
-    // `vendor/longfellow-zk/lib/circuits/p7s/p7s_zk_privacy_adult.cc`.
-    // Emits the schema-19 hash circuit (3a privacy + adulthood
-    // invariant + `reference_date` public input) followed by the
-    // v16-identical sig circuit.
-    fn p7s_dump_privacy_adult_circuits(
-        hash_out: *mut *mut u8,
-        hash_len_out: *mut usize,
-        sig_out: *mut *mut u8,
-        sig_len_out: *mut usize,
-    ) -> i32;
     fn p7s_free_proof(ptr: *mut u8);
 }
 
@@ -102,34 +70,7 @@ fn dump_with(dumper: DumpFn, name: &str) -> Result<Vec<u8>> {
     Ok(raw)
 }
 
-/// Invoke the C++ v16 circuit generator and return the raw circuit bytes.
+/// Invoke the C++ v17 circuit generator and return the raw circuit bytes.
 pub fn dump_raw_circuit() -> Result<Vec<u8>> {
     dump_with(p7s_dump_circuits, "p7s_dump_circuits")
-}
-
-/// Invoke the C++ 3a privacy circuit generator (`p7s_zk_privacy.cc`)
-/// and return the raw circuit bytes — the schema-17 hash circuit (no
-/// `enroll_nullifier`) followed by the v16-identical sig circuit.
-pub fn dump_raw_privacy_circuit() -> Result<Vec<u8>> {
-    dump_with(p7s_dump_privacy_circuits, "p7s_dump_privacy_circuits")
-}
-
-/// Invoke the C++ 3b regular+adult circuit generator
-/// (`p7s_zk_adult.cc`) and return the raw circuit bytes — the
-/// schema-18 hash circuit (v16 + adulthood invariant + `reference_date`
-/// public input) followed by the v16-identical sig circuit.
-pub fn dump_raw_adult_circuit() -> Result<Vec<u8>> {
-    dump_with(p7s_dump_adult_circuits, "p7s_dump_adult_circuits")
-}
-
-/// Invoke the C++ 3b privacy+adult circuit generator
-/// (`p7s_zk_privacy_adult.cc`) and return the raw circuit bytes — the
-/// schema-19 hash circuit (3a privacy + adulthood invariant +
-/// `reference_date` public input) followed by the v16-identical sig
-/// circuit.
-pub fn dump_raw_privacy_adult_circuit() -> Result<Vec<u8>> {
-    dump_with(
-        p7s_dump_privacy_adult_circuits,
-        "p7s_dump_privacy_adult_circuits",
-    )
 }

@@ -71,15 +71,4 @@ pub struct ParsedWitness {
     pub subject_sn_offset_in_tbs: u32,
     /// Offset of the outer Subject DN SEQUENCE inside `cert_tbs`.
     pub subject_dn_start_offset_in_tbs: u32,
-
-    /// Offset within `cert_tbs` of the **start of the 14-byte UA UNZR
-    /// OID DER** (`06 0C 2A 86 24 02 01 01 01 0B 01 04 05 01`). Present
-    /// for the 3b adult variants (schemas 18 / 19), absent for v16 /
-    /// privacy (schemas 16 / 17).
-    ///
-    /// 3b — Plan Task 3. The post-OID `31 10 13 0E` SET +
-    /// PrintableString header and the 14-byte UNZR value follow at
-    /// `unzr_offset_in_tbs + 14` and `+ 18` respectively; the first
-    /// 8 bytes of the value are the holder's `YYYYMMDD` DOB.
-    pub unzr_offset_in_tbs: Option<u32>,
 }
