@@ -1,0 +1,7 @@
+target/
+.git/
+*.db
+*.env*
+node_modules/
+apps/web/node_modules/
+apps/dashboard/node_modules/

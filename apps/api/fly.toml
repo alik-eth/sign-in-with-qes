@@ -1,0 +1,32 @@
+app = "siwq-api"
+primary_region = "fra"
+
+[build]
+  dockerfile = "apps/api/Dockerfile"
+
+[[mounts]]
+  source = "siwq_api_data"
+  destination = "/data"
+
+[env]
+  SIWQ_BIND = "0.0.0.0:8080"
+  SIWQ_DATABASE_URL = "sqlite:///data/siwq.db"
+  SIWQ_WEB_DIST = "/srv/apps/web/dist"
+  SIWQ_DASHBOARD_DIST = "/srv/apps/dashboard/dist"
+
+[[services]]
+  internal_port = 8080
+  protocol = "tcp"
+  auto_stop_machines = "off"
+  min_machines_running = 1
+  [[services.ports]]
+    port = 443
+    handlers = ["tls", "http"]
+  [[services.ports]]
+    port = 80
+    handlers = ["http"]
+    force_https = true
+  [[services.tcp_checks]]
+    interval = "10s"
+    timeout = "2s"
+    grace_period = "5s"
