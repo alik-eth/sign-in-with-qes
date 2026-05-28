@@ -196,8 +196,12 @@ export interface CommitteeStatus {
   /** `[threshold, totalNodes]` — e.g. `[3, 5]` for 3-of-5. */
   committee_threshold: [number, number];
   ciphernodes: Ciphernode[];
-  /** Short fingerprint of the committee's BFV public key, for visual ID. */
-  committee_pubkey_fingerprint: string;
+  /**
+   * Short fingerprint of the committee's BFV public key, for visual ID.
+   * `null` until rust-core lands the `SIWQ_COMMITTEE_PUBKEY_HEX` env-var
+   * commit (and absent in real-committee mode until fhe-ops's Task 5).
+   */
+  committee_pubkey_fingerprint: string | null;
   /**
    * Unix seconds of the last successful committee round (proof verify +
    * decrypt). Used to render a single "last seen working" timestamp.

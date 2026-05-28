@@ -643,12 +643,20 @@ function CommitteeStatusPanel({ status }: { status: CommitteeStatus }) {
       <dl className="committee-meta">
         <div className="meta-row">
           <dt>Last successful round</dt>
-          <dd>{formatRelative(status.last_successful_round_unix, now)}</dd>
+          <dd>
+            {status.last_successful_round_unix > 0
+              ? formatRelative(status.last_successful_round_unix, now)
+              : 'never'}
+          </dd>
         </div>
         <div className="meta-row">
           <dt>Committee pubkey</dt>
           <dd>
-            <code>{status.committee_pubkey_fingerprint}</code>
+            {status.committee_pubkey_fingerprint ? (
+              <code>{status.committee_pubkey_fingerprint}</code>
+            ) : (
+              <span className="muted">not yet bound</span>
+            )}
           </dd>
         </div>
       </dl>
