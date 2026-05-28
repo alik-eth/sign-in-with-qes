@@ -60,12 +60,14 @@ is constructed in-memory from the V6/V7 circuit-binary fixtures above
 plus runtime-built witnesses. "v11/v12" in this workspace's vocabulary
 refer to the *p7s blob schema versions*, not mdoc — orthogonal axis.
 
-### v16 *blob-byte* fixtures (the format `parse_witness_blob` / `parse_public_blob` consume)
+### v17 *blob-byte* fixtures (the format `parse_witness_blob` / `parse_public_blob` consume)
 
 **Shipped under `p7s/blobs/`** — one canonical TestAnchorA
 witness/public/proof triplet. The `.qkb.p7s` file in this directory is
 the upstream raw CAdES-BES CMS source; the blobs are what falls out of
-`p7s::build_witness(qkb_bytes, context)` + `p7s::to_v16_blobs()`.
+`p7s::build_witness(qkb_bytes, context)` + `p7s::to_v17_blobs()`. The
+committed bytes are still v16 byte order pending Task 5 of the v2
+circuits plan, which regenerates them under the v17 schema.
 
 **Single-source coverage.** The workspace currently has only ONE
 v16-shape `.qkb.p7s` source (`testanchor-a-binding.qkb.p7s`) whose
