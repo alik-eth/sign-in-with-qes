@@ -401,3 +401,147 @@ The minimum viable enrollment flow:
 This is feasible but is **not** "fork CRISP and ship". It's "fork Interfold,
 adopt the FHE/coordination layers, write the application on top." The CRISP
 example app stays as a reference for shape, not a code base to mutate.
+
+---
+
+## 5. Ciphernode feasibility for siwq — self-host focus
+
+Per PO direction (R&D mode, no hard launch, self-hosting initially), this
+section ignores the question "can we recruit independent operators" and asks
+"what's the cheapest path to a working ciphernode committee under one
+admin?"
+
+### 5.1 Dev mode — fake proofs (the actual recommendation for Phase 2 Day 1)
+
+The Interfold codebase has a first-class **fake-proof dev mode** that completely
+bypasses RISC Zero proving:
+
+- `crates/config/src/program_config.rs:38-46` — `default_risc0_dev_mode()`
+  returns `1`. **Dev mode is the default** if config is silent. Production
+  must explicitly set `risc0_dev_mode: 0`.
+- `crates/support/host/src/lib.rs:50-86` — `BoundlessProvider::prove` checks
+  the `RISC0_DEV_MODE` env var. When `1`, it calls `fake_prove(input)`,
+  which: (a) runs the FHE computation natively (no zkVM), (b) returns the
+  result + serialised journal bytes, (c) emits `seal: vec![]` (no proof).
+- Locally on `examples/CRISP`: `pnpm dev:up` boots a full stack —
+  Hardhat (anvil) + 5 ciphernodes (`cn1`-`cn5` on ports 9201-9205) +
+  program-server + coordination-server + React client — in fake-proof
+  mode. No external dependencies.
+- Hardware: developer laptop. Each ciphernode is a single Rust binary;
+  total RAM footprint of the 5-node committee under fake-proof mode is in
+  the low hundreds of MB.
+
+**This is the path for siwq's Phase 2 Day 1.** Get the dev-mode stack
+running first, then port the application logic on top. No real cryptographic
+guarantees yet; correctness check only.
+
+### 5.2 Real-FHE, no-RISC0 mode (the "POC trust-grade" middle path)
+
+The DKG and threshold-FHE primitives in Interfold are *Rust crates* that
+do real cryptography under `cargo test`. They don't require RISC Zero. We
+can run:
+
+- A 3-of-5 (or 5-of-7) self-hosted committee with **real** BFV threshold
+  decryption.
+- Each ciphernode = one Fly machine, all in one org. Hardware per docs
+  (`docs.theinterfold.com/ciphernode-operators`): "Linux/macOS, 4+ cores,
+  16GB+ RAM, stable internet with open UDP port."
+- Network: QUIC peer-to-peer between ciphernodes; the example uses ports
+  9201-9205 (one per node). Fly supports UDP per app via `[[services]]`
+  with `protocol = "udp"`.
+- **RISC Zero stays in dev mode** (`risc0_dev_mode: 1`). The tally proof
+  isn't generated; we trust the FHE result itself. For siwq's identity
+  use case there's no on-chain consumer of the tally proof — the IdP
+  consumes the threshold-decrypted result directly. **RISC Zero may be
+  drop-able entirely from the v2 critical path** if we're off-chain only.
+- Sortition/slashing contracts stay deployed on a private Anvil + a
+  testnet for visibility, but are not load-bearing in the trust model
+  because all ciphernodes are under one admin.
+
+This is the "POC trust-grade" tier the PO described. **Trust diversity is
+zero** (single admin can collude with self), but cryptographic correctness
+is real, and the architecture is exactly the production one.
+
+Estimated standup time, single engineer:
+- Day 1: dev-mode stack on laptop (`pnpm dev:up`). 0.5 days if Foundry, Nix,
+  Rust, Noir, `bb`, RISC Zero toolchains are already installed; 1.5 days
+  if starting from scratch.
+- Day 2-3: deploy 5 ciphernode binaries to 5 Fly machines, configure UDP
+  peering, real DKG ceremony. 2 days.
+- Day 4-7: deploy the on-chain contracts (registry, bonding, slashing) to
+  Sepolia via the existing Hardhat scripts. Self-mint the 100 ENCL license
+  bonds for our 5 nodes (we own the deploy key in this scenario). 2-3 days.
+
+**Total: ~1 week of engineer time to a self-hosted real-FHE committee.**
+Well under the 2-week dealbreaker threshold for R&D launches.
+
+### 5.3 Production-grade mode (out of scope for v2 first cut)
+
+- `risc0_dev_mode: 0` + Boundless market for proof generation.
+- Boundless requires a Sepolia/mainnet wallet with ETH for proof requests,
+  a Pinata JWT for IPFS-hosted program ELF, and (if onchain) a deployed
+  consumer contract. Cost per proof is market-driven; expect $0.01-$1.00
+  per RISC-Zero proof in current Boundless pricing.
+- Bonding registry slashing economics become real — license bonds at risk,
+  ticket purchases drive sortition probability.
+- This tier is appropriate when siwq has real users, real trust diversity
+  matters, and on-chain consumption is in scope. **Not Phase 2.**
+
+### 5.4 RISC Zero in dev mode — is it skippable for v2-first?
+
+**Yes, partially.** Reading `crates/support/host/src/lib.rs:72-86`,
+`fake_prove` *still runs the FHE program* (it just doesn't wrap the result
+in a zkVM proof). So `risc0_dev_mode: 1` gives us:
+
+- ✅ Real FHE encryption / threshold decryption.
+- ✅ Real Noir submission-proof verification (the Noir proofs are separate
+  from RISC Zero; they happen client-side and are verified on-chain by
+  ABI-generated Solidity verifiers regardless of `risc0_dev_mode`).
+- ❌ No EVM-verifiable RISC Zero tally proof. The result is trusted to
+  whoever runs the committee.
+
+For siwq's identity use case, where the IdP is the trust root (not a
+public blockchain), the tally proof's role is "convince an on-chain reader
+the committee tallied honestly." If the IdP *is* the committee operator
+(self-hosted case), the IdP already knows the tally. **RISC Zero is
+optional for v2.**
+
+This collapses one of the biggest scope items in the 5a spec's §"CRISP v2
+composition" — the "RISC Zero wrapper for on-chain consumers" line. Off-chain
+v2 doesn't need it.
+
+### 5.5 Dealbreakers — what stops self-hosted ciphernode standup
+
+1. **DKG ceremony fragility.** Each E3 program triggers a fresh DKG. If a
+   ciphernode crashes mid-ceremony the round must restart. Self-hosted +
+   non-replicated ciphernodes means a single Fly outage breaks the round.
+   Mitigation: process supervisor + retry; acceptable for R&D, painful for
+   production. This is **the highest-likelihood operational pain point**.
+2. **Bonding contract assumes ENCL token + USDC fee token.** Self-hosting
+   means we either (a) deploy our own ENCL+USDC mocks (already done in
+   the dev profile — `Mocks/` under `examples/CRISP/packages/crisp-contracts/contracts/`)
+   or (b) acquire ENCL on the Interfold mainnet/Sepolia testnet. For
+   self-hosted POC, (a) is fine.
+3. **Noir compile times.** The `circuits/bin/threshold/` + DKG circuits are
+   non-trivial. Initial `nargo compile` on the full circuit set takes
+   minutes-to-tens-of-minutes on commodity hardware. CI must cache
+   compile artefacts or builds become painful.
+4. **Boundless dependency in the codebase.** The `BoundlessProvider` is the
+   default `ComputeProvider`. Even in dev mode, the type is loaded — we
+   can't simply rip out the `boundless-market` dep. Mitigation: leave it
+   in, just never call it (set `risc0_dev_mode: 1`). No real blocker.
+5. **The Interfold rename in flight.** README states "Enclave was renamed to
+   The Interfold" and "many repositories, packages, and CLI tools still
+   use the `enclave` name while the project transitions." Forking right
+   now means inheriting a half-renamed codebase. Mitigation: pin the
+   fork to a specific Interfold commit (e.g., `a817b886` from 2026-05-28)
+   and rename in a single follow-up after we own the fork.
+
+### 5.6 Recruiting partners — explicitly out of scope per PO
+
+The orchestrator's mission refocus says "willing to self-host all nodes
+initially." So no recruitment cost in scope. If/when production trust
+diversity matters, the Interfold project itself runs a ticket-based
+sortition pool on Sepolia (`docs.theinterfold.com/ciphernode-operators/tickets-and-sortition`)
+— buying 100 USDC of tickets onto an existing pool would be the
+lowest-cost on-ramp later. **Not Phase 2.**
