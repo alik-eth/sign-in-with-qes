@@ -484,27 +484,3 @@ code {
   padding: 0.5rem 0.7rem;
 }
 
-/* ── proof-of-adulthood tag (3b) ────────────────────────────────────────── */
-
-.adulthood-tag {
-  font-size: 0.72rem;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  border-radius: 999px;
-  padding: 0.16rem 0.55rem;
-  border: 1px solid transparent;
-  white-space: nowrap;
-}
-
-.adulthood-tag--on {
-  color: var(--warn);
-  background: var(--warn-bg);
-  border-color: #f0d8b4;
-}
-
-.adulthood-tag--off {
-  color: var(--muted);
-  background: var(--bg);
-  border-color: var(--line);
-}
