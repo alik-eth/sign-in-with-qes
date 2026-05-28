@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1.6
-FROM rust:1.85-slim AS builder
+FROM rust:1.93-slim AS builder
 WORKDIR /work
 RUN apt-get update && apt-get install -y --no-install-recommends \
     pkg-config libssl-dev ca-certificates \
