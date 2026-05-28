@@ -1,0 +1,20 @@
+Sign-in-with-QES
+Copyright 2026 Oleksandr Vovkotrub and Sign-in-with-QES contributors
+
+This product includes software developed under the Apache License 2.0
+(see LICENSE).
+
+Third-party components vendored under their own licenses:
+
+- vendor/enclave/  — gnosisguild/enclave (https://github.com/gnosisguild/enclave),
+                     pinned commit a817b886a3482d68c9ed7882d2d794d78bc3b7e2,
+                     licensed under LGPL-3.0-only. See vendor/enclave/PINNED.md
+                     and the LICENSE file inside the vendored tree for the
+                     full upstream copyright notice and license terms.
+
+- vendor/longfellow-zk/  — google/longfellow-zk (https://github.com/google/longfellow-zk),
+                            see the LICENSE file inside that vendored tree.
+
+Other third-party dependencies are declared in Cargo.toml / package.json
+manifests and retain their original licenses; this NOTICE file does not
+restate them.
