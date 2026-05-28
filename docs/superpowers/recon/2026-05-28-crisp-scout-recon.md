@@ -642,3 +642,150 @@ If v2-first turns out to be the wrong call, can we walk it back?
   copying core contracts). **This is what siwq should fork**, not
   `examples/CRISP/`. The CRISP example is a *demonstration*, the template
   is the *starter*.
+
+---
+
+## 7. Build-order recommendation
+
+**Recommendation:** Pivot to Path B, with the discipline below. The pivot
+is feasible, the dev-mode path collapses most of the risk, and the
+Longfellow-as-eligibility-gate composition matches the 5a spec's stated
+v2 arc almost line-for-line. **But the spec must be tightened first** — see
+the "open questions" list below — because two of the v2 promises (JCJ
+coercion resistance, full FHE-checked uniqueness) overreach what
+Interfold ships today.
+
+### 7.1 The first concrete deliverable — Phase 2 Task 1
+
+> **"Stand up a self-hosted Interfold dev-mode stack locally, send a fake
+> encrypted submission through it end-to-end, observe the threshold
+> decryption succeed."**
+
+Concretely, this is one engineer for ~3 days. The success criterion is:
+
+1. Fork `gnosisguild/enclave` @ commit `a817b886` into the siwq org.
+   Pin the upstream commit in a `UPSTREAM_PIN` file.
+2. Run `pnpm dev:setup && pnpm dev:up` on the unmodified fork. Verify
+   the 5-ciphernode local committee comes up, the Hardhat anvil is
+   running, contracts deploy.
+3. Run the existing `examples/CRISP` smoke test (cast one fake vote
+   from the React client, observe the FHE tally, see `risc0_dev_mode: 1`
+   in the logs).
+4. Strip `examples/CRISP/`, `templates/`, `*-dashboard/`, `*-react/`,
+   `examples/CRISP/packages/crisp-contracts/` from the fork. Verify
+   the stack still boots with our trimmed surface.
+5. Document: what we kept, what we dropped, what we'd need to write
+   next to send our own submission (an empty payload) through the
+   committee instead of CRISP's vote-encryption shape.
+
+**Pass criterion:** the trimmed fork boots, the committee threshold-decrypts
+a no-op submission, no real RISC Zero proving was performed. Single
+machine, single Fly machine optional. Total time: 3 engineer-days.
+
+After this deliverable lands, the team has working ground truth on what
+Interfold actually does, and the next plan can target real deliverables
+(enrollment circuit, IdP enrollment endpoint, Longfellow v17 nullifier
+rewire) with credibly-bounded scope.
+
+### 7.2 Build-order beyond Task 1 (Phase 2 sketch — not a plan, an order)
+
+In rough sequence, each ~1 engineer-week unless noted:
+
+1. **Phase 2 Task 1:** Dev-mode stack stood up (above).
+2. **Phase 2 Task 2:** Stub committee — pin sortition to a static config
+   file, deploy bonding/slashing as mocks (no real ENCL token). Drop
+   `risc0_dev_mode: 0` from the configurable surface entirely.
+3. **Phase 2 Task 3:** Write the `siwq-enrollment` Noir circuit
+   (committed-Longfellow-nullifier + BFV-encrypted tax_id input + Pedersen
+   commit to `enrolled_secret` output). ~300 LOC Noir.
+4. **Phase 2 Task 4:** Modify Longfellow v17 login circuit to accept
+   `enrolled_secret` as the nullifier source (50-LOC delta against the
+   5a-spec'd v17 circuit; the v17 work in 5a is *not wasted* — it
+   becomes Phase 2 Task 4 directly).
+5. **Phase 2 Task 5:** `apps/api` enrollment endpoint that submits the
+   enrollment proof + ciphertext to the committee and stores the
+   commitment.
+6. **Phase 2 Task 6:** Citizen-side `enrolled_secret` storage. Browser
+   passkey wrap; recovery path TBD.
+7. **Phase 2 Task 7:** Deploy 5 ciphernodes to Fly (one org, real
+   threshold-FHE, dev-mode RISC0). 2-3 days.
+8. **Phase 2 Task 8:** Browser e2e — same human at two different RPs
+   produces two distinct enrolled-secret-derived `account_key`s; same
+   human at the same RP twice produces one row.
+
+**Realistic Phase 2 total: 8-10 engineer-weeks** of focused work, including
+buffer for the Noir/FHE learning curve. The PO's "long runway, R&D mode"
+posture matches this comfortably.
+
+### 7.3 What v2-first explicitly does NOT include
+
+To prevent scope creep, the v2-first deliverable explicitly defers:
+
+- JCJ fake-credentials (research project; v3 spec).
+- Real RISC Zero proving + Boundless integration (only needed for on-chain
+  consumers; v3 if/when an on-chain RP appears).
+- Real bonding/slashing/sortition contract deployment (only needed for
+  independent operator pool; v3 or "join Interfold mainnet" follow-up).
+- Per-login unlinkability within the same RP (the 5a spec lists this as a
+  v2 gap; achievable via threshold-FHE re-blinding but adds scope. **Defer
+  to v2.5.**).
+- Multi-region trust diversity (single Fly org for POC; multi-operator is
+  a deployment change, not a code change, later).
+
+### 7.4 Risks if this recommendation is wrong
+
+1. **JCJ-coercion-resistance reality check.** If, post-pivot, the PO
+   decides coercion resistance is must-have, we discover that we have to
+   *invent* it on top of Interfold (it's not lift-and-shift). That's a
+   research project, not a build. We'd be a year, not 8 weeks, from
+   shipping.
+2. **Self-hosted committee = single point of trust.** Five Fly machines in
+   one org means one IAM compromise = full decryption. For R&D this is
+   stated-acceptable, but if the system gets pulled into production use
+   without trust diversification, the "private-by-default" claim is
+   weaker than 5a's IdP-pepper-DB model.
+3. **Interfold upstream API churn.** The codebase is pre-1.0 (`v0.1.15`),
+   pre-stable. Breaking changes are likely over the next year. Our
+   pinned-fork strategy mitigates but doesn't eliminate; large upstream
+   refactors will cost merge time.
+
+### 7.5 Open questions the orchestrator must ask the PO before committing
+
+These are blocking-or-clarifying questions for the PO; the orchestrator
+should resolve before kicking off Phase 2 Task 1.
+
+- **Q1:** Confirm that **coercion resistance (JCJ) is explicitly v3, not
+  v2.** This is the single biggest scope lever. The 5a spec's §"CRISP v2
+  composition" table puts JCJ in v2; we are recommending it move to v3.
+  PO sign-off needed.
+- **Q2:** Confirm that **off-chain-only is acceptable for v2.** If a
+  real on-chain RP is expected during v2, RISC Zero + Boundless must be
+  in scope and adds ~3 engineer-weeks.
+- **Q3:** Confirm that **single-org-Fly self-hosting is acceptable for
+  trust posture during R&D.** If the PO wants independent operators sooner,
+  we either join Interfold's sortition pool or recruit our own, both of
+  which add timeline.
+- **Q4:** What's the **citizen-side `enrolled_secret` storage model?**
+  Browser passkey? Wallet signature? Local-only with no recovery? This
+  is the user-experience cliff and needs PO design input early.
+- **Q5:** **Fork hygiene preference** — pin upstream and rebase quarterly,
+  or follow main with weekly merges? PO preference informs the
+  maintenance plan.
+- **Q6:** What's the **expected v2-launch trust posture** (single org now,
+  multi-org later) and **what trust evidence will the README make to
+  users?** This shapes the "honest privacy claim" §of the v2 spec.
+
+### 7.6 Recommended next orchestrator action
+
+Brief the other four workers (`circuits`, `rust-core`, `web`, `integrate`)
+on this recon's findings. Their existing Phase 0 recon work is **not
+wasted** under Path B — the v16→v17 nullifier-fold change is still the
+right change to make in Longfellow, just with `enrolled_secret` substituted
+for `tax_id` as the nullifier pre-image at integration time. The
+Phase-1 pivot-decision doc should be: "PO has chosen B; here are Q1-Q6 for
+PO; here is the Phase 2 plan re-shaped accordingly."
+
+---
+
+End of `crisp-scout` recon.
+
