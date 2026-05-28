@@ -14,6 +14,7 @@ use axum::Router;
 use serde_json::Value;
 use tower::ServiceExt;
 
+use siwq_api::committee::MockCommitteeClient;
 use siwq_api::config::Config;
 use siwq_api::oidc::jwt::OidcKeys;
 use siwq_api::oidc::{self, OidcState};
@@ -84,7 +85,11 @@ async fn test_state() -> OidcState {
     let keys = Arc::new(
         OidcKeys::from_pem(TEST_SIGNING_KEY_PEM, "http://localhost:8787").expect("load key"),
     );
-    OidcState { app, keys }
+    OidcState {
+        app,
+        keys,
+        committee: Arc::new(MockCommitteeClient::new()),
+    }
 }
 
 async fn json_body(resp: Response) -> Value {
@@ -116,7 +121,6 @@ async fn seed_challenge(state: &OidcState, challenge_id: &str) {
         "fixture-context",
         &public.context_hash,
         300,
-        None,
     )
     .await
     .expect("seed the QES challenge");
@@ -310,15 +314,19 @@ async fn an_expired_consent_ticket_is_rejected() {
     let state = test_state().await;
     let app = oidc::router(state.clone());
 
+    // The ticket carries the v2 persisted-state envelope:
+    // `{"pairwise_sub":...}` (no rp_state).
+    let persisted_state = serde_json::json!({ "pairwise_sub": "stale-sub" }).to_string();
     sqlx::query(
         "INSERT INTO consent_tickets
-            (ticket, account_key, client_id, redirect_uri, state, nonce,
+            (ticket, account_id, client_id, redirect_uri, state, nonce,
              code_challenge, expires_at, consumed)
-         VALUES (?, ?, 'rp-1', 'https://rp.test/cb', NULL, NULL, ?,
+         VALUES (?, ?, 'rp-1', 'https://rp.test/cb', ?, NULL, ?,
                  datetime('now', '-600 seconds'), 0)",
     )
     .bind("stale-ticket")
     .bind(&[0u8; 32][..])
+    .bind(&persisted_state)
     .bind(PKCE_CHALLENGE)
     .execute(&state.app.db)
     .await

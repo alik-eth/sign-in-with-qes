@@ -22,6 +22,7 @@ use p256::ecdsa::signature::Verifier;
 use serde_json::Value;
 use tower::ServiceExt;
 
+use siwq_api::committee::MockCommitteeClient;
 use siwq_api::config::Config;
 use siwq_api::oidc::jwt::OidcKeys;
 use siwq_api::oidc::OidcState;
@@ -86,7 +87,11 @@ async fn test_state() -> OidcState {
     };
     let keys =
         Arc::new(OidcKeys::from_pem(TEST_SIGNING_KEY_PEM, ISSUER).expect("load signing key"));
-    OidcState { app, keys }
+    OidcState {
+        app,
+        keys,
+        committee: Arc::new(MockCommitteeClient::new()),
+    }
 }
 
 /// Percent-encode a query-parameter value.
@@ -197,7 +202,6 @@ async fn run_login(app: &Router, state: &OidcState, client_id: &str, redirect_ur
         "fixture-context",
         &public.context_hash,
         300,
-        None,
     )
     .await
     .expect("seed the QES challenge");

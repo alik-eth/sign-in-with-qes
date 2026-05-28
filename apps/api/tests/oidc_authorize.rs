@@ -13,6 +13,7 @@ use axum::response::Response;
 use axum::Router;
 use tower::ServiceExt;
 
+use siwq_api::committee::MockCommitteeClient;
 use siwq_api::config::Config;
 use siwq_api::oidc::jwt::OidcKeys;
 use siwq_api::oidc::{self, codes, OidcState};
@@ -91,7 +92,11 @@ async fn test_state_with_trusted_list(trusted_list: TrustedList) -> OidcState {
         OidcKeys::from_pem(TEST_SIGNING_KEY_PEM, "http://localhost:8787")
             .expect("load the test signing key"),
     );
-    OidcState { app, keys }
+    OidcState {
+        app,
+        keys,
+        committee: Arc::new(MockCommitteeClient::new()),
+    }
 }
 
 async fn register_test_rp(state: &OidcState, client_id: &str, name: &str, redirect: &str) {
@@ -310,7 +315,6 @@ async fn submitting_a_verified_proof_redirects_with_an_authorization_code() {
         "fixture-context",
         &public.context_hash,
         300,
-        None,
     )
     .await
     .expect("seed the QES challenge");
@@ -443,7 +447,6 @@ async fn an_untrusted_issuer_is_denied() {
         "fixture-context",
         &public.context_hash,
         300,
-        None,
     )
     .await
     .expect("seed the QES challenge");
@@ -474,7 +477,6 @@ async fn a_mismatched_nonce_is_denied() {
         "fixture-context",
         &public.context_hash,
         300,
-        None,
     )
     .await
     .expect("seed the QES challenge");
@@ -498,7 +500,6 @@ async fn a_replayed_challenge_is_denied() {
         "fixture-context",
         &public.context_hash,
         300,
-        None,
     )
     .await
     .expect("seed the QES challenge");

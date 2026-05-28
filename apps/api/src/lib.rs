@@ -6,16 +6,19 @@
 //!      the browser binds into the QES-signed payload),
 //!   2. verifies the client-side Longfellow ZK proof in-process via the
 //!      verifier-only `longfellow` crate,
-//!   3. resolves the human to a peppered account key and a per-relying-party
-//!      pairwise pseudonym, enforcing "1 human = 1 account" Sybil resistance,
+//!   3. forwards the proof's `tax_id_commitment` to the FHE ciphernode
+//!      committee, which emits a committee-bound `account_id` plus a
+//!      per-RP threshold-re-blinded `pairwise_sub` — the IdP never holds
+//!      tax-ID-derived material at rest,
 //!   4. issues ES256 ID tokens via the OAuth 2.0 authorization-code flow.
 //!
 //! The server never receives the raw QES — only the proof and its public
-//! outputs (`nonce`, `enroll_nullifier`, `issuer_pk`, ...).
+//! outputs (`nonce`, `tax_id_commitment`, `issuer_pk`, ...).
 
 pub mod accounts;
 pub mod challenges;
 pub mod clients;
+pub mod committee;
 pub mod config;
 pub mod dashboard;
 pub mod db;
@@ -95,18 +98,39 @@ pub async fn run() -> anyhow::Result<()> {
         );
     }
 
-    // The OIDC provider cannot run without a signing key and an
-    // account-keying pepper — both are mandatory now that every route is
-    // part of the OpenID Connect surface.
+    // The OIDC provider cannot run without an ES256 signing key — v2 no
+    // longer needs an account-keying pepper (the FHE committee emits
+    // `account_id` outside the IdP entirely).
     let signing_key_path = config.oidc_signing_key.as_deref().ok_or_else(|| {
         anyhow!("SIWQ_OIDC_SIGNING_KEY must be set — it signs the OIDC ID tokens")
     })?;
-    if config.oidc_pepper.is_none() {
-        anyhow::bail!("SIWQ_OIDC_PEPPER must be set — it keys OIDC account resolution");
-    }
     let oidc_keys = oidc::jwt::OidcKeys::from_pem_file(signing_key_path, &config.oidc_issuer)
         .context("loading the OIDC signing key")?;
     tracing::info!("siwq-api: OIDC signing key ready (kid {})", oidc_keys.kid());
+
+    // FHE ciphernode committee client. Dev mode (and tests) get the
+    // deterministic in-process mock; production gets the remote stub —
+    // currently a `NotConfigured` placeholder that `fhe-ops` will replace
+    // with the live RPC. The startup ping is non-fatal: the IdP boots
+    // even with a dead committee, but `/authorize/verify` fails until it
+    // comes up.
+    let committee: Arc<dyn committee::CommitteeClient> = if config.dev_mode {
+        Arc::new(committee::MockCommitteeClient::new())
+    } else {
+        let endpoint = config
+            .committee_endpoint
+            .clone()
+            .unwrap_or_else(|| "http://localhost:9090".to_string());
+        Arc::new(committee::RemoteCommitteeClient::new(endpoint))
+    };
+    if let Err(e) = committee.ping().await {
+        tracing::warn!(
+            "siwq-api: committee ping failed at startup ({e}) — /authorize/verify will reject \
+             logins until the committee is reachable"
+        );
+    } else {
+        tracing::info!("siwq-api: committee reachable");
+    }
 
     let bind_addr = config.bind_addr.clone();
     let state = AppState {
@@ -118,6 +142,7 @@ pub async fn run() -> anyhow::Result<()> {
     let oidc_state = oidc::OidcState {
         app: state,
         keys: Arc::new(oidc_keys),
+        committee,
     };
 
     let app = build_app(oidc_state);

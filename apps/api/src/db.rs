@@ -71,22 +71,26 @@ const MIGRATIONS: &[&str] = &[
         logo_uri          TEXT,
         rejection_reason  TEXT
     )",
-    // One row per human. `account_key` = HMAC-SHA256(pepper, enroll_nullifier)
-    // — the raw enroll_nullifier is never stored. The "1 human = 1 account"
-    // Sybil-resistance keystone.
+    // One row per human. `account_id` is a 256-bit identifier emitted by
+    // the FHE ciphernode committee — the IdP never derives it and never
+    // sees tax-ID-derived material. The "1 human = 1 account"
+    // Sybil-resistance keystone now lives in the committee's FHE-domain
+    // uniqueness check; the IdP simply stores whatever id the committee
+    // returns.
     "CREATE TABLE IF NOT EXISTS accounts (
-        account_key   BLOB PRIMARY KEY,
+        account_id    BLOB PRIMARY KEY,
         created_at    TEXT NOT NULL,
         last_login_at TEXT NOT NULL
     )",
-    // The pairwise pseudonym: a stable, random `sub` per (account, RP), so
-    // no two relying parties can correlate the same human.
+    // The pairwise pseudonym: a stable, committee-re-blinded `sub` per
+    // (account, RP), so no two relying parties can correlate the same
+    // human.
     "CREATE TABLE IF NOT EXISTS pairwise (
-        account_key  BLOB NOT NULL,
+        account_id   BLOB NOT NULL,
         client_id    TEXT NOT NULL,
         pairwise_sub TEXT NOT NULL,
         created_at   TEXT NOT NULL,
-        PRIMARY KEY (account_key, client_id)
+        PRIMARY KEY (account_id, client_id)
     )",
     // Single-use OIDC authorization codes, bound to the PKCE S256 challenge.
     "CREATE TABLE IF NOT EXISTS authorization_codes (
@@ -130,7 +134,7 @@ const MIGRATIONS: &[&str] = &[
     // base64url ticket).
     "CREATE TABLE IF NOT EXISTS consent_tickets (
         ticket         TEXT PRIMARY KEY,
-        account_key    BLOB    NOT NULL,
+        account_id     BLOB    NOT NULL,
         client_id      TEXT    NOT NULL,
         redirect_uri   TEXT    NOT NULL,
         state          TEXT,
@@ -142,10 +146,10 @@ const MIGRATIONS: &[&str] = &[
     // Remembered user consent — one row per (human, RP) once granted, so a
     // returning user skips the consent screen.
     "CREATE TABLE IF NOT EXISTS consents (
-        account_key BLOB NOT NULL,
-        client_id   TEXT NOT NULL,
-        granted_at  TEXT NOT NULL,
-        PRIMARY KEY (account_key, client_id)
+        account_id BLOB NOT NULL,
+        client_id  TEXT NOT NULL,
+        granted_at TEXT NOT NULL,
+        PRIMARY KEY (account_id, client_id)
     )",
 ];
 

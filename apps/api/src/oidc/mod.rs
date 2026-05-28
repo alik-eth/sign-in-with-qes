@@ -22,6 +22,7 @@ use axum::routing::{get, post};
 use axum::Router;
 use tower_http::services::ServeDir;
 
+use crate::committee::CommitteeClient;
 use crate::state::AppState;
 
 /// Maximum `/authorize/verify` request body — a p7s proof is ~1 MiB raw,
@@ -35,6 +36,10 @@ pub struct OidcState {
     pub app: AppState,
     /// The loaded ES256 ID-token signing key and derived JWKS material.
     pub keys: Arc<jwt::OidcKeys>,
+    /// FHE ciphernode committee client — v2 hot-path dependency of
+    /// `/authorize/verify`. Owned as `Arc<dyn>` so tests can drop in a
+    /// `MockCommitteeClient` and production can wire the live RPC.
+    pub committee: Arc<dyn CommitteeClient>,
 }
 
 /// Router for the OIDC endpoints: discovery, JWKS, `/authorize`, and the

@@ -29,7 +29,7 @@ pub fn discovery_document(issuer: &str) -> Value {
         "id_token_signing_alg_values_supported": ["ES256"],
         "scopes_supported": ["openid"],
         "code_challenge_methods_supported": ["S256"],
-        "acr_values_supported": ["eidas-qes", "eidas-qes-personhood"],
+        "acr_values_supported": ["eidas-qes"],
     })
 }
 
@@ -69,12 +69,12 @@ mod tests {
         assert_eq!(doc["scopes_supported"][0], "openid");
         assert_eq!(doc["code_challenge_methods_supported"][0], "S256");
 
-        // Both authentication context classes are advertised — regular
-        // (`eidas-qes`) and 3a privacy mode (`eidas-qes-personhood`).
+        // v2 advertises a single ACR — `eidas-qes` — for the unified v17
+        // QES-gate + FHE-committee verification path.
         let acrs = doc["acr_values_supported"]
             .as_array()
             .expect("an acr_values_supported array");
-        assert!(acrs.iter().any(|a| a == "eidas-qes"));
-        assert!(acrs.iter().any(|a| a == "eidas-qes-personhood"));
+        assert_eq!(acrs.len(), 1);
+        assert_eq!(acrs[0], "eidas-qes");
     }
 }

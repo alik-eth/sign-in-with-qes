@@ -18,6 +18,7 @@ use serde_json::Value;
 use tower::ServiceExt;
 
 use siwq_api::clients;
+use siwq_api::committee::MockCommitteeClient;
 use siwq_api::config::Config;
 use siwq_api::db;
 use siwq_api::oidc::jwt::OidcKeys;
@@ -74,7 +75,11 @@ async fn test_state() -> OidcState {
     .expect("register the test relying party");
     let keys =
         Arc::new(OidcKeys::from_pem(TEST_SIGNING_KEY_PEM, ISSUER).expect("load signing key"));
-    OidcState { app, keys }
+    OidcState {
+        app,
+        keys,
+        committee: Arc::new(MockCommitteeClient::new()),
+    }
 }
 
 async fn post_form(app: Router, uri: &str, fields: &[(&str, &str)]) -> Response {

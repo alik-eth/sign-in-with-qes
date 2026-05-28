@@ -1,61 +1,55 @@
 //! Pairwise pseudonymous subject identifiers.
 //!
-//! Each `(account, relying party)` pair gets a stable, random `sub`, so the
-//! same human is a different — and uncorrelatable — subject at every
-//! relying party. The value is minted once, on first login to an RP, and
-//! reused thereafter. It is **never derived** from the account key, so two
-//! relying parties cannot collude to re-identify a shared user.
+//! Each `(account, relying party)` pair gets a stable, distinct `sub`, so
+//! the same human is a different — and uncorrelatable — subject at every
+//! relying party.
+//!
+//! Post-v2, the value is **minted by the FHE ciphernode committee** via
+//! deterministic per-(account_id, client_id) re-blinding, not by the IdP
+//! (which never sees tax-id-derived material). The IdP's role is purely
+//! storage: [`store_committee_pairwise`] is the upsert called from
+//! `/authorize/verify` once the committee returns; later
+//! `consents`-bound logins re-receive the same value from the committee
+//! on every call (v2 stable-pairwise default).
 
 use sqlx::SqlitePool;
 
 use crate::error::ApiError;
-use crate::util;
 
-/// Look up — or, on first sight, mint — the stable pairwise pseudonym for
-/// `(account, relying party)`.
+/// Persist the committee-minted `pairwise_sub` for `(account_id,
+/// client_id)`. Idempotent — a repeat call is a silent no-op so two
+/// concurrent `/authorize/verify` requests for the same human-and-RP
+/// converge on the same stored value.
 ///
-/// The minted value is a fresh 256-bit CSPRNG value as lowercase hex (64
-/// chars). Atomic: `INSERT ... ON CONFLICT DO NOTHING` then `SELECT`, in one
-/// transaction — concurrent first calls converge on the single stored
-/// value rather than racing to two.
-pub async fn pairwise_sub(
+/// The committee is the source of truth: the IdP does **not** overwrite
+/// an existing row, on the strict assumption that the committee derives
+/// `pairwise_sub` deterministically from `(account_id, client_id)` (v2
+/// stable-pairwise default). Per-login fresh re-blinding (v2.5) will
+/// move to a per-(account, RP, session) cache and bypass this table.
+pub async fn store_committee_pairwise(
     db: &SqlitePool,
-    account_key: &[u8],
+    account_id: &[u8],
     client_id: &str,
-) -> Result<String, ApiError> {
-    let candidate = util::random_hex(32);
-    let mut tx = db.begin().await?;
-
+    pairwise_sub: &str,
+) -> Result<(), ApiError> {
     sqlx::query(
-        "INSERT INTO pairwise (account_key, client_id, pairwise_sub, created_at)
+        "INSERT INTO pairwise (account_id, client_id, pairwise_sub, created_at)
          VALUES (?, ?, ?, datetime('now'))
-         ON CONFLICT(account_key, client_id) DO NOTHING",
+         ON CONFLICT(account_id, client_id) DO NOTHING",
     )
-    .bind(account_key)
+    .bind(account_id)
     .bind(client_id)
-    .bind(&candidate)
-    .execute(&mut *tx)
+    .bind(pairwise_sub)
+    .execute(db)
     .await?;
-
-    let sub: String = sqlx::query_scalar(
-        "SELECT pairwise_sub FROM pairwise WHERE account_key = ? AND client_id = ?",
-    )
-    .bind(account_key)
-    .bind(client_id)
-    .fetch_one(&mut *tx)
-    .await?;
-
-    tx.commit().await?;
-    Ok(sub)
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db;
+    use crate::{db, util};
 
-    /// A fresh on-disk SQLite database in a temp file, returned with its
-    /// path so the test can delete it afterwards.
     async fn temp_db() -> (SqlitePool, std::path::PathBuf) {
         let path = std::env::temp_dir().join(format!("siwq-pw-{}.db", util::random_hex(8)));
         let url = format!("sqlite://{}", path.display());
@@ -63,51 +57,50 @@ mod tests {
         (db, path)
     }
 
-    /// First call mints + stores a value; a second call for the same
-    /// `(account, RP)` returns exactly the same value.
+    /// First call inserts; a repeat call is a no-op and leaves the
+    /// originally-stored value unchanged.
     #[tokio::test]
-    async fn pairwise_sub_is_stable_per_account_and_rp() {
+    async fn store_is_idempotent_per_account_and_rp() {
         let (db, path) = temp_db().await;
         let account = [0x11u8; 32];
-
-        let first = pairwise_sub(&db, &account, "client-A").await.unwrap();
-        let again = pairwise_sub(&db, &account, "client-A").await.unwrap();
-        assert_eq!(
-            first, again,
-            "the pairwise sub must be stable per (account, RP)"
-        );
+        store_committee_pairwise(&db, &account, "client-A", "abc")
+            .await
+            .unwrap();
+        store_committee_pairwise(&db, &account, "client-A", "different")
+            .await
+            .unwrap();
+        let stored: String = sqlx::query_scalar(
+            "SELECT pairwise_sub FROM pairwise WHERE account_id = ? AND client_id = ?",
+        )
+        .bind(&account[..])
+        .bind("client-A")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(stored, "abc", "the committee-minted value wins (insert)");
 
         drop(db);
         let _ = std::fs::remove_file(&path);
     }
 
-    /// The same account at a different relying party gets a different sub —
-    /// relying parties cannot correlate the same human.
+    /// Distinct RPs hold distinct rows.
     #[tokio::test]
-    async fn pairwise_sub_differs_across_relying_parties() {
+    async fn store_keeps_distinct_rps_separate() {
         let (db, path) = temp_db().await;
         let account = [0x11u8; 32];
 
-        let at_a = pairwise_sub(&db, &account, "client-A").await.unwrap();
-        let at_b = pairwise_sub(&db, &account, "client-B").await.unwrap();
-        assert_ne!(at_a, at_b, "distinct RPs must see distinct subjects");
+        store_committee_pairwise(&db, &account, "client-A", "alpha")
+            .await
+            .unwrap();
+        store_committee_pairwise(&db, &account, "client-B", "beta")
+            .await
+            .unwrap();
 
-        drop(db);
-        let _ = std::fs::remove_file(&path);
-    }
-
-    /// The minted value is 64 lowercase-hex characters — a 256-bit id.
-    #[tokio::test]
-    async fn pairwise_sub_is_256_bit_lowercase_hex() {
-        let (db, path) = temp_db().await;
-        let sub = pairwise_sub(&db, &[0x22u8; 32], "client-A").await.unwrap();
-
-        assert_eq!(sub.len(), 64, "256 bits = 64 hex chars");
-        assert!(
-            sub.chars()
-                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
-            "lowercase hex only"
-        );
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pairwise")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(n, 2);
 
         drop(db);
         let _ = std::fs::remove_file(&path);

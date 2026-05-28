@@ -1,7 +1,5 @@
 //! Runtime configuration, sourced from environment variables.
 
-use std::collections::HashSet;
-
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 
@@ -27,13 +25,6 @@ pub struct Config {
     /// operator whose email is in this list may approve/reject relying
     /// parties; empty if unset.
     pub admin_emails: Vec<String>,
-    /// Issuer-country codes (uppercase ISO-3166 alpha-2) for which this
-    /// deployment has a Proof-of-Adulthood DOB extraction implementation,
-    /// parsed from `SIWQ_ADULTHOOD_COUNTRIES` (comma-separated). Default
-    /// `{"UA"}` — only Ukraine's UNZR-based DOB extraction is implemented
-    /// in 3b. A privacy- or regular-mode client with `require_adulthood`
-    /// only accepts certificates whose issuer country is in this set.
-    pub adulthood_countries: HashSet<String>,
     /// Dev mode — `/auth/challenge` issues a fixed, fixture-bound challenge
     /// so a pre-signed test `.p7s` passes the freshness check. NEVER enable
     /// in production: anti-replay freshness is effectively disabled, and the
@@ -47,13 +38,14 @@ pub struct Config {
     /// OIDC issuer URL — the `iss` claim and discovery-document base
     /// (`SIWQ_OIDC_ISSUER`).
     pub oidc_issuer: String,
-    /// HMAC pepper for `account_key` derivation: 32 raw bytes, base64-decoded
-    /// from `SIWQ_OIDC_PEPPER`. `None` if unset — required before the OIDC
-    /// router is served (enforced at startup).
-    pub oidc_pepper: Option<Vec<u8>>,
     /// Filesystem path to the PEM-encoded EC P-256 private key that signs
     /// ES256 ID tokens (`SIWQ_OIDC_SIGNING_KEY`). `None` if unset.
     pub oidc_signing_key: Option<String>,
+    /// Base URL of the FHE ciphernode committee
+    /// (`SIWQ_COMMITTEE_ENDPOINT`). v2 makes this a hot-path dependency of
+    /// `/authorize/verify`; the IdP boots without a live committee but
+    /// every login fails until it comes up.
+    pub committee_endpoint: Option<String>,
 }
 
 impl Config {
@@ -79,17 +71,6 @@ impl Config {
             None
         };
 
-        let oidc_pepper =
-            std::env::var("SIWQ_OIDC_PEPPER")
-                .ok()
-                .and_then(|s| match STANDARD.decode(s.trim()) {
-                    Ok(bytes) => Some(bytes),
-                    Err(e) => {
-                        tracing::warn!("SIWQ_OIDC_PEPPER is not valid base64 ({e}) — ignored");
-                        None
-                    }
-                });
-
         Self {
             bind_addr: env_or("SIWQ_BIND", "127.0.0.1:8787"),
             database_url: env_or("SIWQ_DATABASE_URL", "sqlite://siwq.db"),
@@ -98,16 +79,14 @@ impl Config {
             web_dist: env_or("SIWQ_WEB_DIST", "apps/web/dist"),
             dashboard_dist: env_or("SIWQ_DASHBOARD_DIST", "apps/dashboard/dist"),
             admin_emails: parse_admin_emails(&env_or("SIWQ_ADMIN_EMAILS", "")),
-            adulthood_countries: parse_adulthood_countries(&env_or(
-                "SIWQ_ADULTHOOD_COUNTRIES",
-                "UA",
-            )),
             dev_mode,
             dev_nonce,
             dev_context,
             oidc_issuer: env_or("SIWQ_OIDC_ISSUER", "http://localhost:8787"),
-            oidc_pepper,
             oidc_signing_key: std::env::var("SIWQ_OIDC_SIGNING_KEY").ok(),
+            committee_endpoint: std::env::var("SIWQ_COMMITTEE_ENDPOINT")
+                .ok()
+                .filter(|s| !s.is_empty()),
         }
     }
 
@@ -121,13 +100,12 @@ impl Config {
             web_dist: "apps/web/dist".into(),
             dashboard_dist: "apps/dashboard/dist".into(),
             admin_emails: vec!["admin@test".into()],
-            adulthood_countries: HashSet::from(["UA".to_string()]),
             dev_mode: false,
             dev_nonce: None,
             dev_context: None,
             oidc_issuer: "http://localhost:8787".into(),
-            oidc_pepper: Some(vec![0x2a; 32]),
             oidc_signing_key: None,
+            committee_endpoint: None,
         }
     }
 }
@@ -153,21 +131,9 @@ fn parse_admin_emails(raw: &str) -> Vec<String> {
         .collect()
 }
 
-/// Parse a comma-separated `SIWQ_ADULTHOOD_COUNTRIES` value into a set of
-/// uppercase ISO-3166 alpha-2 country codes — each entry trimmed and
-/// upper-cased, blank entries (stray/trailing commas) dropped.
-fn parse_adulthood_countries(raw: &str) -> HashSet<String> {
-    raw.split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_ascii_uppercase)
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{parse_admin_emails, parse_adulthood_countries};
-    use std::collections::HashSet;
+    use super::parse_admin_emails;
 
     #[test]
     fn admin_emails_split_on_commas_and_trim_each() {
@@ -194,39 +160,6 @@ mod tests {
         assert_eq!(
             parse_admin_emails("admin@idp.test,,ops@idp.test,"),
             vec!["admin@idp.test".to_string(), "ops@idp.test".to_string()],
-        );
-    }
-
-    #[test]
-    fn adulthood_countries_uppercase_each_entry() {
-        assert_eq!(
-            parse_adulthood_countries("ua, pl,  de"),
-            HashSet::from(["UA".to_string(), "PL".to_string(), "DE".to_string()]),
-        );
-    }
-
-    #[test]
-    fn adulthood_countries_is_empty_for_blank_or_whitespace_input() {
-        assert!(parse_adulthood_countries("").is_empty());
-        assert!(parse_adulthood_countries("   ").is_empty());
-        // Stray / trailing commas must not yield empty-string entries.
-        assert!(parse_adulthood_countries(" , ,  ").is_empty());
-    }
-
-    #[test]
-    fn adulthood_countries_drops_empty_entries_between_commas() {
-        assert_eq!(
-            parse_adulthood_countries("UA,,PL,"),
-            HashSet::from(["UA".to_string(), "PL".to_string()]),
-        );
-    }
-
-    #[test]
-    fn adulthood_countries_deduplicates_repeated_codes() {
-        // A set drops the duplicate even when one entry is lower-case.
-        assert_eq!(
-            parse_adulthood_countries("UA, ua,UA"),
-            HashSet::from(["UA".to_string()]),
         );
     }
 }

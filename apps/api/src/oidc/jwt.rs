@@ -23,11 +23,11 @@ const ID_TOKEN_TTL_SECS: i64 = 3600;
 
 /// The claim set of a Sign-in-with-QES ID token.
 ///
-/// `acr` is `eidas-qes` (regular mode — uniqueness / account) or
-/// `eidas-qes-personhood` (3a privacy mode — personhood only); `amr =
-/// ["qes", "zkp"]` advertises that the subject authenticated with a
-/// Qualified Electronic Signature, proven in zero knowledge — never a
-/// password, never a recoverable identity.
+/// `acr` is always `eidas-qes` post-v2 (the single v17 verification path);
+/// `amr = ["qes", "zkp", "fhe"]` advertises that the subject authenticated
+/// with a Qualified Electronic Signature, proven in zero knowledge, and
+/// resolved against the FHE ciphernode committee — never a password,
+/// never a recoverable identity.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IdTokenClaims {
     /// Issuer — the OIDC `iss`.
@@ -43,16 +43,10 @@ pub struct IdTokenClaims {
     /// Echo of the relying party's `/authorize` `nonce`; omitted if absent.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub nonce: Option<String>,
-    /// Authentication context class — `eidas-qes` or `eidas-qes-personhood`.
+    /// Authentication context class — always `eidas-qes` post-v2.
     pub acr: String,
-    /// Authentication methods — always `["qes", "zkp"]`.
+    /// Authentication methods — always `["qes", "zkp", "fhe"]`.
     pub amr: Vec<String>,
-    /// 3b — `true` when the relying party required Proof of Adulthood and
-    /// the in-circuit `dob + 18y <= reference_date` check passed. Always
-    /// `true` when present; omitted entirely otherwise (only an adulthood
-    /// client emits it, and a non-adult proof fails to verify).
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub age_over_18: Option<bool>,
 }
 
 /// The loaded ES256 signing key and everything derived from it.
@@ -130,18 +124,14 @@ impl OidcKeys {
     }
 
     /// Mint a signed ES256 ID token for `(client_id, pairwise_sub)`,
-    /// optionally echoing the relying party's `nonce`. `acr` is the
-    /// authentication context class — `eidas-qes` or `eidas-qes-personhood`.
-    /// `age_over_18` is the 3b Proof-of-Adulthood claim — `Some(true)` to
-    /// emit it (only an adulthood client should pass `Some(true)`), `None`
-    /// to omit it entirely.
+    /// optionally echoing the relying party's `nonce`. The `acr` is fixed
+    /// to `eidas-qes` and the `amr` to `["qes", "zkp", "fhe"]` — every v2
+    /// login goes through the same v17 + FHE-committee path.
     pub fn mint_id_token(
         &self,
         client_id: &str,
         pairwise_sub: &str,
         nonce: Option<&str>,
-        acr: &str,
-        age_over_18: Option<bool>,
     ) -> Result<String, ApiError> {
         let iat = util::now_unix();
         let claims = IdTokenClaims {
@@ -151,9 +141,8 @@ impl OidcKeys {
             iat,
             exp: iat + ID_TOKEN_TTL_SECS,
             nonce: nonce.map(str::to_string),
-            acr: acr.to_string(),
-            amr: vec!["qes".to_string(), "zkp".to_string()],
-            age_over_18,
+            acr: "eidas-qes".to_string(),
+            amr: vec!["qes".to_string(), "zkp".to_string(), "fhe".to_string()],
         };
         let mut header = Header::new(Algorithm::ES256);
         header.kid = Some(self.kid.clone());
@@ -206,13 +195,7 @@ DDwlnfm4jf74sZ3Vr/wTiUb3EIr4ozRJcLhNH/VgH9f9paXTVAZ9cta5
         let keys = test_keys();
         let before = util::now_unix();
         let token = keys
-            .mint_id_token(
-                "client-xyz",
-                "pairwise-abc",
-                Some("n-0S6_WzA2Mj"),
-                "eidas-qes",
-                None,
-            )
+            .mint_id_token("client-xyz", "pairwise-abc", Some("n-0S6_WzA2Mj"))
             .expect("mint an ID token");
 
         let parts: Vec<&str> = token.split('.').collect();
@@ -241,7 +224,7 @@ DDwlnfm4jf74sZ3Vr/wTiUb3EIr4ozRJcLhNH/VgH9f9paXTVAZ9cta5
         assert_eq!(claims.aud, "client-xyz");
         assert_eq!(claims.nonce.as_deref(), Some("n-0S6_WzA2Mj"));
         assert_eq!(claims.acr, "eidas-qes");
-        assert_eq!(claims.amr, ["qes", "zkp"]);
+        assert_eq!(claims.amr, ["qes", "zkp", "fhe"]);
         assert!(claims.iat >= before, "iat is no earlier than mint time");
         assert_eq!(claims.exp, claims.iat + 3600, "exp is iat + 1 hour");
     }
@@ -252,65 +235,11 @@ DDwlnfm4jf74sZ3Vr/wTiUb3EIr4ozRJcLhNH/VgH9f9paXTVAZ9cta5
     fn mint_id_token_omits_an_absent_nonce() {
         let keys = test_keys();
         let token = keys
-            .mint_id_token("client-xyz", "pairwise-abc", None, "eidas-qes", None)
+            .mint_id_token("client-xyz", "pairwise-abc", None)
             .expect("mint an ID token");
         let payload = token.split('.').nth(1).expect("a payload segment");
         let v: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).unwrap()).unwrap();
         assert!(v.get("nonce").is_none(), "an absent nonce must be omitted");
-    }
-
-    /// The `acr` is exactly what the caller passes — `eidas-qes-personhood`
-    /// for a 3a privacy-mode login.
-    #[test]
-    fn mint_id_token_carries_the_personhood_acr() {
-        let keys = test_keys();
-        let token = keys
-            .mint_id_token("client-xyz", "rand-sub", None, "eidas-qes-personhood", None)
-            .expect("mint an ID token");
-        let claims: IdTokenClaims =
-            serde_json::from_slice(&URL_SAFE_NO_PAD.decode(token.split('.').nth(1).unwrap()).unwrap())
-                .unwrap();
-        assert_eq!(claims.acr, "eidas-qes-personhood");
-    }
-
-    /// The `age_over_18` claim is emitted only when explicitly set
-    /// (`Some(true)` for an adulthood client). A non-adulthood mint passes
-    /// `None` and the field is omitted entirely from the token JSON.
-    #[test]
-    fn mint_id_token_emits_age_over_18_only_for_an_adulthood_client() {
-        let keys = test_keys();
-        // Non-adulthood mint — claim absent.
-        let plain = keys
-            .mint_id_token("client-xyz", "pairwise-abc", None, "eidas-qes", None)
-            .expect("mint a plain ID token");
-        let plain_json: Value = serde_json::from_slice(
-            &URL_SAFE_NO_PAD
-                .decode(plain.split('.').nth(1).unwrap())
-                .unwrap(),
-        )
-        .unwrap();
-        assert!(
-            plain_json.get("age_over_18").is_none(),
-            "non-adulthood mint must omit age_over_18 entirely",
-        );
-
-        // Adulthood mint — claim present as `true`.
-        let adult = keys
-            .mint_id_token(
-                "client-xyz",
-                "pairwise-abc",
-                None,
-                "eidas-qes",
-                Some(true),
-            )
-            .expect("mint an adulthood ID token");
-        let adult_json: Value = serde_json::from_slice(
-            &URL_SAFE_NO_PAD
-                .decode(adult.split('.').nth(1).unwrap())
-                .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(adult_json["age_over_18"], true);
     }
 
     /// The JWKS is a one-key set carrying a well-formed P-256 signing JWK.
