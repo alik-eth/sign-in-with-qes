@@ -228,3 +228,176 @@ Longfellow's.** Concretely:
 The 5a spec already names this. The pivot question is therefore **timing**, not
 **architecture**: should we ship 5a's nullifier-folding step now (Path A) or
 wait until the Interfold-backed composition is also ready (Path B)?
+
+**Direct answer to the orchestrator's key technical question — "can CRISP's
+circuit call out to existing Longfellow infrastructure, or must we port QES
+verification into Noir?"**
+
+Neither path is forced. The composition that actually fits siwq is:
+
+- **Longfellow stays as the QES-eligibility circuit, unchanged in structure.**
+  Its job is "prove I hold a valid eIDAS QES with a unique `tax_id`-derived
+  stable id." It emits `enroll_nullifier` as today. *Not ported to Interfold's
+  Noir codebase.*
+- **A new, separate Noir enrollment circuit** (small — composable from
+  Interfold's `circuits/lib`) runs *once per citizen*. It takes Longfellow's
+  proof as a *committed input* (the proof has already been verified by the
+  IdP off-circuit; the new circuit just commits to its `enroll_nullifier`
+  output and an FHE-encrypted `tax_id_bytes` for the ciphernode committee's
+  uniqueness check). It outputs a Pedersen/Poseidon commitment to a fresh
+  citizen-controlled `enrolled_secret`.
+- **Longfellow's login circuit (v17 with the `client_context` fold) gets
+  rewired** to take `enrolled_secret` from the citizen's wallet/auth-app
+  instead of recomputing it from `tax_id`. That's a ~50-line witness-input
+  change inside the existing Noir circuit — the same one the 5a spec
+  describes as the v2 swap.
+
+What this means concretely:
+- We do **not** port X.509 / CMS / ECDSA-P-256 parsing into Interfold-shaped
+  Noir. That work stays in Longfellow.
+- The "calling out" boundary is the IdP server: it verifies the Longfellow
+  proof, then asks the ciphernode committee (over FHE) to check tax-ID
+  uniqueness against prior enrollments. No in-circuit cross-call between
+  Noir backends.
+- The "circuit interface" that pivot-day-1 needs is just Interfold's *existing*
+  user-submission shape (à la `examples/CRISP/circuits/bin/crisp/main.nr`)
+  retargeted at "submit your enrollment ciphertext + your Longfellow nullifier
+  commitment" instead of "submit your encrypted vote + your token-balance
+  Merkle path."
+
+This is the **single largest scope risk in the pivot.** The 5a spec's claim that
+"v2 is a witness-derivation swap" is true only if we keep Longfellow as the
+QES gate. If we drop Longfellow and try to do QES validation inside
+Interfold-shaped Noir (different curves, different math libs), the work is
+a multi-month rewrite. Recommendation: **do not drop Longfellow**.
+
+---
+
+## 4. Enrollment model comparison
+
+### 4.1 CRISP (Interfold) — what's actually shipped today
+
+- **Registration ceremony:** none beyond the standard ERC-20-style token
+  snapshot. The whitepaper (`docs.theinterfold.com/whitepaper`) describes a
+  "voter registry contract" that enforces eligibility but only through
+  "conventional mechanisms — token holdings or membership lists." There is
+  no enrollment circuit, no ceremony, and no citizen-controlled secret
+  generated up front.
+- **Citizen-side state after registration:** an Ethereum keypair (the one
+  controlling the registered slot address). The whitepaper notes "voting keys
+  are distinct from the keypairs a voter might use to otherwise interact
+  onchain" and should be "single-use and disposable." In CRISP-example code
+  the keypair is whatever browser/wallet the user uses; no enrolled secret is
+  derived or stored.
+- **Sybil enforcement:** one slot per registered Ethereum address in the
+  on-chain eligibility Merkle tree. Building the tree is governance's
+  responsibility — CRISP doesn't enforce "one human = one address." Two
+  Ethereum addresses controlled by the same human = two slots = two votes.
+- **JCJ fake-credentials mechanism:** **not implemented.** Searched the
+  Interfold monorepo (`grep -ri 'jcj\|fake.credential\|coercion' --include='*.{rs,nr,md}'`)
+  and the only hit is the README phrase "Coercion-Resistant Impartial
+  Selection Protocol" in CRISP's name. The whitepaper does not reference
+  JCJ either. **Receipt-freeness is achieved via a different mechanism —
+  mask votes**:
+  - Anyone can submit a "mask vote" — a BFV-encrypted ciphertext of zero —
+    to any registered slot.
+  - The `is_mask_vote` branch in `examples/CRISP/circuits/bin/crisp/main.nr`
+    proves "this ciphertext encrypts zero, and the slot address is in the
+    eligibility tree." No signature is required (the mask sender doesn't
+    have to be the slot owner).
+  - Homomorphic addition `prev_ct + mask = sum_ct` produces a fresh
+    ciphertext over the same plaintext, indistinguishable from a re-vote.
+  - The coerced voter can claim *any* mask vote was theirs; the coercer
+    can't tell which ciphertext encoded the real vote.
+  - This is **per-poll** receipt-freeness, not coercion-resistance against
+    re-running an enrollment. The whitepaper also describes "key switching"
+    (change voting key, re-submit) as an alternative.
+
+### 4.2 5a (current siwq spec) — what would ship under Path A
+
+- **No enrollment ceremony.** First login at an RP *is* first enrollment.
+- **Citizen-side state after enrollment:** zero. Everything is re-derived
+  from the QES cert on each login.
+- **Sybil enforcement:** per-RP `enroll_nullifier` derived in-circuit from
+  `tax_id_bytes || client_context` with the v17 domain tag. The IdP pepper
+  protects against tax-ID dictionary attacks from RP-DB-compromise; the
+  pepper itself is RP-uncorrelatable because each RP gets a structurally
+  different nullifier.
+- **No JCJ branch.** Coercion resistance is not claimed (§"Honest privacy
+  claim" of the spec).
+- **No fresh-stranger semantics within RP** (deliberate; was the 3a
+  `privacy` mode, dropped).
+
+### 4.3 Pivot implication — does CRISP's enrollment map onto siwq?
+
+**No, not directly, and the gap is larger than the 5a spec implies.** Three
+specific mismatches:
+
+1. **CRISP has no "eligibility predicate from an external identity attestation"
+   primitive.** The eligibility tree is governance-built, off-chain, by
+   convention. siwq's eligibility predicate ("holds a valid QES from a trusted
+   QTSP, with a natural-person ETSI serialNumber") cannot be expressed as
+   a token-balance Merkle tree. **Implication:** siwq must keep Longfellow as
+   the eligibility gate (§3.4 above). CRISP/Interfold provides *no analog*.
+
+2. **JCJ is not implementation-ready in Interfold.** The 5a spec's table
+   ("JCJ fake credentials" as the v2 coercion mechanism) describes a
+   protocol that doesn't exist in CRISP today. The actual receipt-freeness
+   mechanism in CRISP-2026 is mask votes — a *poll-specific* construction
+   that requires (a) the citizen has a slot in an eligibility tree, (b)
+   anyone can post zero ciphertexts to that slot, and (c) homomorphic
+   addition is meaningful on the underlying plaintext. None of (a)/(b)/(c)
+   maps cleanly to an OIDC login flow where each login is independent and
+   there's no per-slot ciphertext history. **Implication:** the 5a spec's
+   §"CRISP v2 composition" describes a JCJ pattern that v2 would need to
+   *invent* on top of Interfold, not lift from CRISP. The pivot scope
+   includes a new coercion-resistance design, not a port.
+
+3. **FHE-checked tax-ID uniqueness exists as a *primitive* in Interfold but
+   not as an application.** Interfold ships threshold BFV + Noir
+   `share_decryption` + `pk_aggregation` + RISC-Zero tally wrappers. With
+   those, "the committee FHE-decides whether a citizen-submitted encrypted
+   `tax_id` matches any prior enrolment" is buildable. But the
+   *application-layer pieces* — an enrollment circuit that proves
+   "ciphertext is well-formed *and* I hold a valid Longfellow proof
+   committing to this tax_id" — must be written from scratch. **Implication:**
+   the enrollment-circuit deliverable is concrete net-new work, in scope of
+   roughly the CRISP submission circuit (~150 LOC Noir + parameter selection)
+   but with a *Longfellow proof commitment* as the eligibility input instead
+   of a Merkle-tree path.
+
+### 4.4 Smallest change to CRISP that supports our eligibility predicate
+
+The minimum viable enrollment flow:
+
+1. Citizen runs Longfellow v16 (existing) → gets `enroll_nullifier`
+   (= `SHA-256(tax_id)` today, hashed once with v16 domain sep).
+2. Citizen runs a new "siwq-enrollment" Noir circuit (forked from
+   `examples/CRISP/circuits/bin/crisp/main.nr` shape) that:
+   - Takes `enroll_nullifier`, the BFV-encryption witnesses for
+     `Enc(pk_ciphernode, tax_id_bytes)`, and a fresh citizen-chosen
+     `enrolled_secret`.
+   - Asserts `enroll_nullifier == SHA-256(domain || tax_id_bytes)`
+     (re-derived in-circuit from the now-private `tax_id_bytes`).
+   - Asserts the BFV ciphertext correctly encrypts those `tax_id_bytes`
+     under the ciphernode committee's public key (uses Interfold's
+     `user_data_encryption` library helpers).
+   - Outputs `H(enrolled_secret)` as a Pedersen/Poseidon commitment.
+3. Citizen submits the enrollment proof + ciphertext to the IdP, which
+   posts it to the ciphernode committee. Committee runs FHE-uniqueness
+   check (no operator learns `tax_id`).
+4. Citizen stores `enrolled_secret` locally (passkey/wallet). On future
+   logins, the v17-equivalent login circuit takes `enrolled_secret` as the
+   nullifier-derivation input instead of `tax_id`.
+
+**Net scope estimate:**
+- Enrollment Noir circuit: ~300 LOC (new).
+- Enrollment server endpoint + ciphernode-talking-glue: ~1000 LOC Rust (new).
+- Modify Longfellow v17 login circuit to take `enrolled_secret` instead of
+  `tax_id` as the nullifier source: ~50 LOC change.
+- Citizen-side secret storage (passkey wrap): ~200 LOC TS.
+- Self-hosted ciphernode committee deploy: see §5.
+
+This is feasible but is **not** "fork CRISP and ship". It's "fork Interfold,
+adopt the FHE/coordination layers, write the application on top." The CRISP
+example app stays as a reference for shape, not a code base to mutate.
