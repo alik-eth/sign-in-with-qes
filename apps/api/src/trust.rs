@@ -473,9 +473,10 @@ mod tests {
     }
 
     #[test]
-    fn embedded_default_has_one_anchor() {
+    fn embedded_default_has_expected_anchors() {
         let list = TrustedList::embedded_default().unwrap();
-        assert_eq!(list.len(), 1);
+        // TestAnchorA + DIIA QTSP 2311 + DIIA QTSP 2503 (per b93ef84).
+        assert_eq!(list.len(), 3);
     }
 
     #[test]

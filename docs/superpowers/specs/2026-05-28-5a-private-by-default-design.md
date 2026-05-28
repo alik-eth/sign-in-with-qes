@@ -1,6 +1,6 @@
 # 5a — Private-by-default mode design
 
-- **Status:** design-approved (pending implementation planning)
+- **Status:** **SUPERSEDED by v2** ([v2 FHE-eligibility design](2026-05-28-v2-fhe-eligibility-design.md), 2026-05-28). The "v2 a witness-derivation swap" promise this spec made was redeemed by the v2 spec at the cost of dropping `enrolled_secret`, JCJ, and on-chain consumers from initial scope. Read for context; do not implement.
 - **Date:** 2026-05-28
 - **Project:** Project 5 (private-by-default) — sub-project **5a of 1**
 - **Supersedes:** [3a verification modes](2026-05-22-3a-verification-modes-design.md).
