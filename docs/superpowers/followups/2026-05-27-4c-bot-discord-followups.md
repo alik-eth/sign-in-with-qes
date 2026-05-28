@@ -28,6 +28,14 @@ Non-blocking items surfaced by the final whole-project review of `apps/bot-disco
 
 ---
 
+## Real Diia QES adult-path support (deferred)
+
+10. **UNZR OID mismatch between synthetic fixture and real Diia.** The verifier circuits v18 / v19 pin OID `1.2.804.2.1.1.1.11.1.4.5.1` (UA state-attribute arc, slot `.5.1`); real Diia QES encodes UNZR under `1.2.804.2.1.1.1.11.1.4.11.1` (slot `.11.1`). One byte differs in the 14-byte OID DER (`05` → `0b` at offset 12). Affects: `crates/p7s/src/witness.rs::UA_UNZR_OID_DER`, `crates/p7s/src/bin/gen_anchor_a_fixture.rs`, `crates/longfellow/src/p7s_zk/parser.rs`. Requires: (a) flip the constant, (b) regenerate UNZR-bearing fixtures, (c) rebuild the v18 / v19 circuits with the new OID in the assertion table, (d) refresh committed proving/verifying keys, (e) re-run the adulthood-flow test suite end-to-end against a real Diia-signed sample. Non-adult flows (v16 / v17) are unaffected and verify real Diia today.
+
+11. **Anchor at Ukrainian CCA root instead of DIIA QTSP intermediate.** Current `apps/api/src/trust.rs::embedded_default` anchors directly at DIIA QTSP `UA-43395033-2311` and `UA-43395033-2503` — bypasses the upstream Ministry of Digital Transformation CCA root. Fetch the CCA cert (`UA-43220851-256` / `UA-43220851-2503` per the DIIA bundle's `issuer=` fields), re-anchor at CCA, move the two DIIA QTSP certs to the `intermediates` slot. Cleaner audit trail; tracks DIIA's rotation cadence more durably. Bundle URL: `http://ca.diia.gov.ua/uploads/certificates/diia_ecdsa.p7b` (DIIA QTSPs only); CCA root from `https://czo.gov.ua/`.
+
+12. **Wire a real SMTP backend for operator magic-link sign-in.** Today `apps/api/src/email.rs` ships only `DevLogSender`, which prints the link to `tracing::info!` — usable solo via `fly logs --app siwq-api | grep "magic link"`, but blocks any non-root operator from self-service sign-in. Implement a `SmtpSender` (or Postmark / SES) impl of the `EmailSender` trait, wire it behind a `SIWQ_EMAIL_PROVIDER` env switch with sensible production defaults.
+
 ## Carried over from before 4c (4b pre-ship)
 
 9. **`apps/bot-telegram` deploy hygiene.** Same gaps the 4c plan caught:
