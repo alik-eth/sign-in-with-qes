@@ -1,9 +1,9 @@
 # v2 — FHE-Eligibility Identity Layer (CRISP-based, Longfellow-as-QES-gate)
 
-- **Status:** draft (pending PO review)
+- **Status:** approved (PO 2026-05-28); amended 2026-05-28 post-implementer-feedback to CRISP-canonical encryption boundary
 - **Date:** 2026-05-28
 - **Project:** Project 5 (private-by-default) — v2
-- **Supersedes:** [5a private-by-default](2026-05-28-5a-private-by-default-design.md). 5a's per-RP nullifier approach is replaced; v2 closes the same IdP-correlation gap *and* adds cross-cert-renewal Sybil resistance + IdP-never-sees-tax_id by moving the per-RP isolation and the uniqueness check into a threshold-FHE ciphernode committee.
+- **Supersedes:** [5a private-by-default](2026-05-28-5a-private-by-default-design.md). 5a's per-RP nullifier approach is replaced; v2 closes the same IdP-correlation gap *and* adds cross-cert-renewal Sybil resistance + IdP-never-sees-tax_id by moving the per-RP isolation and the uniqueness check into a threshold-FHE ciphernode committee. **The browser is the FHE-encryption point** — the IdP receives only ciphertexts and acts as a relay.
 - **Depends on:** 2a (OIDC core), 2b (RP client model). Independent of 3b (proof-of-adulthood — its circuit changes compose, but the adult circuit branches are deleted alongside 3a in v2 because the `mode` enum on `relying_parties` is dropped).
 - **Composes with:** [Enclave / Interfold](https://github.com/gnosisguild/enclave) — vendored as a pinned fork; rebased quarterly. CRISP itself lives only as a reference example inside Enclave; the actual fork target is `templates/default/`, not `examples/CRISP/`.
 
@@ -38,28 +38,47 @@ Three components:
 
 1. **Longfellow QES gate** (`crates/longfellow`, `crates/p7s`, `apps/api`) — Rust verifier. Validates the QES `.p7s`: chain to trusted EU QTSP, ECDSA P-256 signature, ETSI natural-person prefix on the X.520 `serialNumber`, freshness binding to the live session. Emits a public-input commitment to `H(tax_id)` rather than to a peppered nullifier. **Unchanged from 5a except for the output field.**
 2. **Enclave/Interfold ciphernode committee** (vendored from `gnosisguild/enclave/templates/default/`, pinned commit, quarterly rebase) — Rust ciphernodes running threshold FHE (BFV per Enclave's choice). Performs FHE-domain uniqueness checks against an enrollment registry of FHE-encrypted `H(tax_id)` ciphertexts; performs per-RP threshold re-blinding to mint `pairwise_sub` values; never decrypts individual ciphertexts.
-3. **`siwq-api` OIDC IdP** (`apps/api`) — Rust axum service. Verifies the Longfellow proof, forwards the `H(tax_id)` commitment + `client_context` to the committee, receives the per-RP `pairwise_sub`, mints the OIDC ID token. The IdP holds no tax-ID-derived material at rest.
+3. **`siwq-api` OIDC IdP** (`apps/api`) — Rust axum service. Verifies the Longfellow proof, forwards the **BFV ciphertext** of `H(tax_id)` (produced by the browser, encrypted under the committee pubkey) + `client_context` (plaintext) to the committee, receives the per-RP `pairwise_sub`, mints the OIDC ID token. The IdP holds no tax-ID-derived material at rest **and cannot recover `H(tax_id)` from the ciphertext** — only the threshold committee can.
+
+**Encryption boundary (PO decision 2026-05-28, post-CRISP-fork reading):** The browser encrypts `H(tax_id)` under the committee's BFV public key before the ciphertext is placed in the public blob. The IdP is a pure relay for the ciphertext — it cannot decrypt, it cannot fingerprint the same human across logins by the ciphertext bytes (BFV semantic security guarantees fresh randomness per encryption), and it cannot correlate users at any layer below the per-RP `pairwise_sub` it receives back from the committee. This is the CRISP-canonical architecture; without it, the IdP would see a deterministic `H(tax_id)` plaintext on every login and could fingerprint users, undermining the "IdP never sees tax_id"-derived correlation property.
 
 ### The Longfellow circuit — v17 (revised from 5a)
 
 The v17 circuit assets and Rust wrappers from 5a stay almost identical. The only output change:
 
 - **5a v17 emitted:** `enroll_nullifier = hash("siwq-nullifier-v17" || tax_id_bytes || client_context)` as a public output.
-- **v2 v17 emits:** `tax_id_commitment` — the public-input commitment that the ciphernode committee can decrypt under FHE against the enrollment registry.
+- **v2 v17 emits:** `tax_id_ciphertext` — a **BFV ciphertext of `H(tax_id)`** under the committee public key, computed browser-side outside the circuit and committed-to via a hash inside the circuit. The ciphernode committee operates on this ciphertext under FHE against the enrollment registry; the IdP cannot decrypt.
 
 The internal QES validation (chain, signature, freshness, ETSI prefix, declaration) is **unchanged** from v16/v18/5a-v17. The `client_context` public input is **unchanged** from 5a — it's still threaded through and used as the anti-grinding gate at `/authorize/verify`.
 
-**Public blob layout (165 B, v17):** `4 schema | 32 context_hash | 32 nonce | 65 issuer_pk | 32 tax_id_commitment`. The 32-byte slot that 5a allocated for `enroll_nullifier` is repurposed as `tax_id_commitment`. Total length is 165 B (the same as v16 — the 5a-v17 spec's 197 B layout, which included both `client_context` and `enroll_nullifier`, is not used; `client_context` is bound via the `context_hash` mechanism instead of a separate field, and the nullifier no longer exists in the blob).
+**Public blob layout (v17, variable size):**
+
+```
+4 bytes  schema = 17
+32 bytes context_hash      (binds client_context — anti-grinding)
+32 bytes nonce             (freshness)
+65 bytes issuer_pk         (QES issuer SPKI, unchanged)
+32 bytes tax_id_ct_digest  (SHA-256(tax_id_ciphertext), in-circuit commitment)
+N bytes  tax_id_ciphertext (BFV ciphertext appended to blob, out-of-circuit)
+```
+
+Total length = 165 + N bytes where N is Enclave's BFV ciphertext size for a single plaintext slot (typically 2-32 KB depending on poly degree; pinned by `fhe-ops` Task 3 based on Enclave parameter choice). The 32-byte slot that 5a allocated for `enroll_nullifier` is repurposed as `tax_id_ct_digest` — a SHA-256 commitment to the appended ciphertext, computed inside the circuit so it binds via the proof. The ciphertext itself rides in a tail region after the 165 B header so the IdP can forward it without parsing FHE structure.
+
+**Why the digest-and-tail split:** the Longfellow circuit cannot fit a multi-kilobyte BFV ciphertext as a public output cheaply. The circuit commits to a 32 B digest of the ciphertext; the ciphertext rides alongside the blob in a tail. The IdP verifies `SHA-256(tail) == digest` after the proof verifies, then forwards the tail to the committee. This preserves the proof-binds-the-ciphertext property without putting BFV size in-circuit.
 
 **Schema version:** 17, distinct from v16's 16. The 3a never-shipped privacy blob (also schema 17) is deleted; no version collision concern.
 
-**`tax_id_commitment` construction:**
+**`tax_id_ciphertext` construction (browser-side):**
 
 ```
-tax_id_commitment = H_to_curve("siwq-tax-id-v2" || tax_id_bytes)
+plaintext_slot = H_to_curve("siwq-tax-id-v2" || tax_id_bytes) into the BFV plaintext ring
+tax_id_ciphertext = BFV.Encrypt(committee_pubkey, plaintext_slot)
+tax_id_ct_digest = SHA-256(tax_id_ciphertext)
 ```
 
-where `H_to_curve` is a hash-to-curve operation onto the FHE plaintext ring (per Enclave's BFV parameter choice; the exact construction comes from the Enclave/CRISP fork). The commitment is deterministic in `tax_id_bytes` — the same human always produces the same commitment — but it carries no information distinguishable from random absent the FHE decryption key (which only the committee holds, in threshold-shares).
+where `H_to_curve` is a hash-to-curve operation onto the FHE plaintext ring (per Enclave's BFV parameter choice; the exact construction comes from the Enclave/CRISP fork, owned by `fhe-ops` Task 3). The plaintext slot is deterministic in `tax_id_bytes` — the same human always produces the same plaintext — but the ciphertext is BFV-randomized per encryption, so the IdP never sees a stable identifier across logins.
+
+**Browser cost:** BFV encryption inside the WASM bundle adds ~500 KB-1 MB to bundle size and ~few-hundred-ms latency to the prove step. The `apps/web` progress UX accounts for this (the existing "verifying with privacy committee" step now covers both the browser-side BFV encryption AND the committee round-trip).
 
 ### The ciphernode committee
 
@@ -84,12 +103,12 @@ where `H_to_curve` is a hash-to-curve operation onto the FHE plaintext ring (per
 ### The enrollment flow (first-time citizen)
 
 1. Citizen visits an RP, hits the RP's "log in with QES" button, lands at IdP `/authorize?client_id=...`.
-2. `/authorize` GET serves the citizen-side page, including a `#siwq-oidc-context` island carrying `client_context = SHA-256("siwq-client-v1" || client_id)` (anti-grinding binding, same as 5a) + the committee's public key.
-3. Citizen uploads their QES `.p7s`. Browser-side WASM prover (Longfellow + `tax_id_commitment` computation) produces the v17 proof + 165 B public blob.
+2. `/authorize` GET serves the citizen-side page, including a `#siwq-oidc-context` island carrying `client_context = SHA-256("siwq-client-v1" || client_id)` (anti-grinding binding, same as 5a) + the committee's BFV public key.
+3. Citizen uploads their QES `.p7s`. Browser-side WASM prover (Longfellow + `H_to_curve` + BFV encryption under committee pubkey) produces the v17 proof + variable-size public blob (165 B header + N B BFV ciphertext tail).
 4. Browser POSTs `(proof, blob)` to `/authorize/verify`.
-5. IdP parses the blob, asserts `client_context` matches the live `client_id`. (Anti-grinding gate — same as 5a.)
-6. IdP verifies the Longfellow proof.
-7. IdP forwards `tax_id_commitment` to the committee via the enrollment-or-lookup RPC.
+5. IdP parses the blob header, asserts `client_context` matches the live `client_id`. (Anti-grinding gate — same as 5a.)
+6. IdP verifies the Longfellow proof. Additionally verifies `SHA-256(ciphertext_tail) == tax_id_ct_digest` to bind the appended ciphertext to the proven public input.
+7. IdP forwards `tax_id_ciphertext` (the BFV bytes from the blob tail) to the committee via the enrollment-or-lookup RPC. The IdP never sees the plaintext `H(tax_id)`.
 8. Committee runs FHE uniqueness check. Two outcomes:
    - **Unique:** inserts the ciphertext, mints a fresh `account_id`, threshold-re-blinds the first `pairwise_sub` for this `(account_id, client_id)`, returns both to IdP. IdP creates an `accounts` row + a `pairwise` row.
    - **Duplicate:** returns the existing `account_id` + a threshold-re-blinded `pairwise_sub` for this `(account_id, client_id)`. IdP looks up the existing `accounts` row or creates a fresh `pairwise` row if this client is new.
@@ -130,9 +149,9 @@ The `eidas-qes-personhood` ACR from 3a is removed (already noted in 5a; same her
 
 ### Reuse and structure
 
-- **Longfellow QES validation:** 100% reused from 5a. The internal invariants 1-12 are unchanged; only the output emitted by the circuit changes from `enroll_nullifier` to `tax_id_commitment`.
+- **Longfellow QES validation:** 100% reused from 5a. The internal invariants 1-12 are unchanged; only the output emitted by the circuit changes from `enroll_nullifier` to `tax_id_ct_digest` (and the BFV ciphertext rides in a tail outside the proven public output, bound by digest equality).
 - **Enclave/Interfold ciphernode infra:** vendored fork at pinned commit. Lives in `vendor/enclave/` in the workspace. Quarterly rebase ceremony.
-- **`apps/web`:** loads the v17 circuit asset (single asset; v16, v18, v19, 3a-privacy assets all deleted). Adds a "verifying with privacy committee..." progress indicator with explicit time-to-completion messaging (the FHE round-trip is the single longest user-visible step in the flow at ~2-3s; the UX must set expectation rather than show a generic spinner). The `#siwq-oidc-context` island gains a `committee_pubkey` field alongside `client_context`.
+- **`apps/web`:** loads the v17 circuit asset (single asset; v16, v18, v19, 3a-privacy assets all deleted). **Loads the Enclave BFV WASM module** for browser-side encryption of `H(tax_id)` under the committee pubkey. Adds a "verifying with privacy committee..." progress indicator with explicit time-to-completion messaging covering BFV encryption (~few-hundred ms) + committee round-trip (~2-3s); the UX must set expectation rather than show a generic spinner. The `#siwq-oidc-context` island gains a `committee_pubkey` field alongside `client_context`.
 - **`apps/dashboard`:** 3a `mode` selector removed. New "committee status" panel showing per-node health, committee public key fingerprint, last successful FHE round.
 - **`apps/api/src/oidc/`:** `/authorize/verify` gains the committee RPC step between proof-verify and account-resolution. The four-way `(mode × require_adulthood)` switch collapses to a single path (no `mode`, no `adulthood` for v2 — the v18/v19 adult circuits are deleted; 3b is deferred and re-introduced as a separate v3 spec).
 
@@ -197,9 +216,9 @@ After v2:
 Six streams under the orchestrator:
 
 - **`fhe-ops`** — vendors the `gnosisguild/enclave` fork at pinned commit (under `vendor/enclave/`); stands up the 3-of-5 ciphernode committee on fly.io; runs the one-time DKG ceremony; produces the committee public key. Owns the operational story end-to-end.
-- **`circuits`** — revises the v17 Longfellow circuit to emit `tax_id_commitment` instead of `enroll_nullifier`; deletes the 3a privacy circuit; deletes the v18/v19 adult circuits; regenerates the v17 asset; produces KAT fixtures.
-- **`rust-core`** — wires `apps/api/src/oidc/authorize.rs` to the committee RPC; replaces `account_key` derivation with `account_id` storage; drops `pepper` from `BotsRuntime`; hard-fork migration on the inline `MIGRATIONS` array; deletes 3a/3b/5a-privacy code.
-- **`web`** — `apps/web` loads only the v17 asset; threads `client_context` + `committee_pubkey` through the prover; adds the committee-talking loading state; new browser e2e for two-RPs-distinct-pairwise-same-account. `apps/dashboard` drops the `mode` selector; adds the committee-status panel.
+- **`circuits`** — revises the v17 Longfellow circuit to emit `tax_id_ct_digest` (32 B SHA-256 of the BFV ciphertext computed browser-side) instead of `enroll_nullifier`; the BFV ciphertext rides in a blob tail bound by digest equality; deletes the 3a privacy circuit; deletes the v18/v19 adult circuits; regenerates the v17 asset; produces KAT fixtures.
+- **`rust-core`** — wires `apps/api/src/oidc/authorize.rs` to the committee RPC, forwarding the BFV ciphertext tail (not a plaintext commitment); replaces `account_key` derivation with `account_id` storage; drops `pepper` from `BotsRuntime`; hard-fork migration on the inline `MIGRATIONS` array; deletes 3a/3b/5a-privacy code; verifies `SHA-256(ciphertext_tail) == tax_id_ct_digest` after proof verify.
+- **`web`** — `apps/web` loads only the v17 asset + the Enclave BFV WASM module; threads `client_context` + `committee_pubkey` through the prover; performs browser-side BFV encryption of `H(tax_id)`; adds the committee-talking loading state covering encryption + RPC; new browser e2e for two-RPs-distinct-pairwise-same-account. `apps/dashboard` drops the `mode` selector; adds the committee-status panel.
 - **`integrate`** — verification matrix per §"Verification / testing"; Project 4 regression watch (siwq-rp, bot-telegram, bot-discord — pivot-safe, but verified); committee-down failure-mode test; cross-cert-renewal Sybil test.
 - **orchestrator (me)** — vendors the Enclave fork (one-time pull-and-pin into `vendor/enclave/`); coordinates cross-stream questions; final whole-project review; spec maintenance; PO communication.
 
