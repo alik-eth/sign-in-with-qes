@@ -1,0 +1,114 @@
+---
+title: 'Ciphernode Operators'
+description: 'Overview of ciphernode operations, contracts, and lifecycle'
+---
+
+# Ciphernode Operators
+
+Ciphernodes are the distributed workers that power the Interfold network. They participate in
+threshold cryptography to enable encrypted execution environments (E3s) while ensuring no single
+party can access the underlying plaintext data.
+
+## What is a Ciphernode?
+
+A ciphernode is a node operator that:
+
+- **Generates key shares**: Creates PVSS (Publicly Verifiable Secret Sharing) key shares for each
+  committee
+- **Publishes public keys**: Contributes to aggregated committee public keys used for encryption
+- **Produces decryption shares**: Decrypts computation outputs when the threshold is met
+- **Maintains availability**: Stays online and responsive to participate in sortition and committee
+  duties
+
+Ciphernodes earn rewards for successful participation and risk slashing for missed duties or
+malicious behavior.
+
+## Contract Architecture
+
+The Interfold protocol uses several contracts that work together:
+
+| Contract               | Purpose                                                                        |
+| ---------------------- | ------------------------------------------------------------------------------ |
+| **Interfold**          | Core coordinator that manages E3 requests and computation lifecycle            |
+| **CiphernodeRegistry** | Tracks registered operators and manages committee formation                    |
+| **BondingRegistry**    | Handles license bonds (ENCL) and ticket balances (ETK)                         |
+| **SlashingManager**    | Processes slashing proposals, appeals, and ban enforcement                     |
+| **E3RefundManager**    | Calculates and distributes refunds when an E3 fails                            |
+| **EnclaveToken**       | ENCL token used for license bonding                                            |
+| **EnclaveTicketToken** | Non-transferable ETK token representing ticket balances (backed by stablecoin) |
+
+### Sepolia Contract Addresses
+
+| Contract             | Address                                      | Deploy block |
+| -------------------- | -------------------------------------------- | ------------ |
+| Enclave              | `0xB47B267876B60a06138Bc9dfCee7aa3E26907CCB` | 10697349     |
+| CiphernodeRegistry   | `0x497Feea9abB72229aab1584c22b5416ff128926B` | 10697344     |
+| BondingRegistry      | `0x788046999530304DDe121e19eD456180Aca6B7c1` | 10697345     |
+| SlashingManager      | `0xd984728053ed3a17921fb3E27615cdcC796A8d9e` | 10697343     |
+| E3RefundManager      | `0x91eebD89bb00CBE9E5Eabf2a01a22704f88AD098` | 10697351     |
+| EnclaveTicketToken   | `0xD4BF670ABbf0849858dE08A3956B266D75aC52D5` | 10697342     |
+| EnclaveToken (ENCL)  | `0x62440E4b344D2A8aAf14c72b845F978eE615B7be` | 10697341     |
+| MockUSDC (fee token) | `0x9B1820D75bb09433D17C674A289fc6dD53e9c389` | 10697340     |
+
+The DKG and decryption aggregator circuits are deployed as the sole on-chain verifiers for BFV
+public-key publication and plaintext decryption respectively (each aggregator internally verifies
+the underlying node-fold/C5 and C6-fold/C7 sub-proofs). See `deployed_contracts.json` for addresses.
+
+| Verifier                          | Address                                    |
+| --------------------------------- | ------------------------------------------ |
+| DkgAggregatorVerifier (DKG)       | See `deployed_contracts.json` after deploy |
+| DecryptionAggregatorVerifier (C7) | See `deployed_contracts.json` after deploy |
+
+> Always verify addresses from `packages/enclave-contracts/deployed_contracts.json` or your
+> deployment output. Addresses differ per network.
+
+## Operator Lifecycle
+
+A ciphernode moves through several states during its lifecycle:
+
+```mermaid
+stateDiagram-v2
+    [*] --> Unbonded
+    Unbonded --> Licensed: bondLicense(amount >= requiredBond)
+    Licensed --> Registered: registerOperator()
+    Registered --> Active: addTicketBalance(balance >= minBalance)
+    Active --> Inactive: removeTicketBalance() OR unbondLicense()
+    Inactive --> Active: addTicketBalance() OR bondLicense()
+    Active --> ExitPending: deregisterOperator()
+    Inactive --> ExitPending: deregisterOperator()
+    Registered --> ExitPending: deregisterOperator()
+    ExitPending --> [*]: claimExits() after exitDelay
+    ExitPending --> Registered: registerOperator() (after exitDelay)
+```
+
+### State Descriptions
+
+| State           | Description                                                                        |
+| --------------- | ---------------------------------------------------------------------------------- |
+| **Unbonded**    | No license bond deposited; cannot register                                         |
+| **Licensed**    | ENCL bonded but not yet registered in the registry                                 |
+| **Registered**  | In the registry but lacking minimum ticket balance                                 |
+| **Active**      | Fully operational; eligible for committee selection via sortition                  |
+| **Inactive**    | Registered but below minimum requirements (tickets or license bond)                |
+| **ExitPending** | Deregistration requested; waiting for exit delay before claiming or re-registering |
+
+## Requirements
+
+Before operating a ciphernode, ensure you have:
+
+| Requirement     | Details                                                                  |
+| --------------- | ------------------------------------------------------------------------ |
+| **ENCL Tokens** | At least `100 ENCL` for the license bond (check `licenseRequiredBond()`) |
+| **Stablecoin**  | USDC (or configured fee token) for tickets; minimum 1 ticket worth       |
+| **ETH**         | Gas for transactions on your target network                              |
+| **Hardware**    | Linux/macOS, 4+ cores, 16GB+ RAM, stable internet with open UDP port     |
+| **Software**    | Interfold CLI installed, WebSocket RPC endpoint                          |
+
+## Getting Started
+
+Follow these guides in order to become an active ciphernode operator:
+
+1. **[Running a Ciphernode](./running)** - Set up your node using DappNode, Interfold CLI, or Docker
+2. **[Registration & Licensing](./registration)** - Bond your license, register, and add tickets
+3. **[Tickets & Sortition](./tickets-and-sortition)** - Understand how committee selection works
+4. **[Exits, Rewards & Slashing](./exits-and-slashing)** - Learn about rewards and exit procedures

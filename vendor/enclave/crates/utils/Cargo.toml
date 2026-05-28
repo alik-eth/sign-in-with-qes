@@ -1,0 +1,22 @@
+[package]
+name = "e3-utils"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description.workspace = true
+repository.workspace = true
+
+[dependencies]
+actix.workspace = true
+alloy.workspace = true
+anyhow.workspace = true
+derivative.workspace = true
+e3-committee-hash.workspace = true
+rand.workspace = true
+hex.workspace = true
+regex.workspace = true
+e3-utils-derive.workspace = true
+rand_chacha.workspace = true
+serde.workspace = true
+tokio.workspace = true
+tracing.workspace = true

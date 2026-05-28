@@ -1,0 +1,191 @@
+---
+title: 'Tickets & Sortition'
+description: 'How ticket balances influence committee selection'
+---
+
+# Tickets & Sortition
+
+Tickets determine your probability of being selected for E3 committees. This guide explains the
+ticket system and sortition algorithm.
+
+## Ticket Overview
+
+| Token    | Purpose                                            | Transferable |
+| -------- | -------------------------------------------------- | ------------ |
+| **ENCL** | License bond - required to register                | Yes          |
+| **ETK**  | Ticket token - determines committee selection odds | No           |
+| **USDC** | Underlying asset for tickets (fee token)           | Yes          |
+
+Tickets are priced in stablecoins and minted into non-transferable ETK balances:
+
+```
+availableTickets = floor(ticketTokenBalance / ticketPrice)
+```
+
+## Managing Tickets
+
+### Buy Tickets
+
+Deposit stablecoins to mint tickets:
+
+```bash
+# Buy tickets worth 100 USDC
+enclave ciphernode tickets buy --amount 100
+```
+
+This:
+
+1. Approves the ticket contract to spend your USDC (if needed)
+2. Deposits the stablecoin
+3. Mints equivalent ETK to your balance
+
+### Burn Tickets
+
+Withdraw the underlying stablecoin:
+
+```bash
+# Burn tickets and withdraw 50 USDC worth
+enclave ciphernode tickets burn --amount 50
+```
+
+> Burning tickets takes effect immediately. Dropping below the minimum ticket balance makes you
+> inactive until you top up again.
+
+### Check Balance
+
+```bash
+enclave ciphernode status
+```
+
+Look for the "Ticket balance" and "available" fields in the output.
+
+## Ticket Economics
+
+- **Committee probability scales linearly** with your available tickets relative to other operators
+- **Doubling your tickets doubles your odds** (assuming peers stay constant)
+- **Balances are snapshotted** at `requestBlock - 1` - adding tickets after a request won't help
+  that round
+- **Idle tickets have opportunity cost** - rewards only accrue when you're selected and complete
+  duties
+
+### Rebalancing Tips
+
+- Add tickets **one or two requests ahead** of anticipated demand to avoid gas spikes
+- Keep a **small buffer** so slashing or removals don't instantly deactivate you
+- Monitor `ticketPrice()` and `minTicketBalance()` before automating deposits on multiple networks
+
+## Sortition Algorithm
+
+The sortition process selects committees deterministically based on a random seed:
+
+```mermaid
+flowchart TD
+    A[E3Requested event] --> B[Snapshot balances at requestBlock - 1]
+    B --> C[Filter eligible operators]
+    C --> D[Calculate ticket scores]
+    D --> E[Submit winning tickets on-chain]
+    E --> F[Finalize committee after deadline]
+    F --> G[Generate and publish key shares]
+```
+
+### 1. Eligibility Check
+
+When `CommitteeRequested` fires, nodes check if they're eligible:
+
+- Registered and not banned
+- `isActive` (bond + ticket minimums satisfied)
+- No exit in progress
+
+### 2. Score Calculation
+
+For each ticket you hold, a score is calculated:
+
+```
+score = keccak256(node, ticketNumber, e3Id, seed)
+```
+
+The **lowest** score wins — each node submits its single best (lowest-scoring) ticket. The same
+inputs always produce the same scores, so all honest nodes converge on the same committee.
+
+### 3. Ticket Submission
+
+Operators submit their winning tickets during the submission window (10 seconds on Sepolia):
+
+```bash
+# The CLI handles this automatically when running
+submitTicket(e3Id, ticketNumber)
+```
+
+Each submission emits `TicketSubmitted(e3Id, node, ticketId, score)`.
+
+> The sortition algorithm actually selects `threshold_n + buffer` nodes, where the buffer provides
+> backup nodes in case of failures. The buffer size depends on the `threshold_m / threshold_n`
+> ratio:
+>
+> - Ratio ≥ 0.8 → buffer = `(n - m) + 3`
+> - Ratio ≥ 0.6 → buffer = `(n - m) + 2`
+> - Ratio < 0.6 → buffer = `(n - m) + 1`
+
+### 4. Committee Finalization
+
+After the window closes and ≥ `threshold_n` tickets are present:
+
+1. Anyone can call `finalizeCommittee(e3Id)`
+2. If enough operators submitted, the registry emits `CommitteeFinalized(e3Id, committee)`
+3. If the threshold isn't met, `CommitteeFormationFailed` is emitted and the E3 fails
+4. Selected nodes generate and publish key shares
+5. Aggregated public key is published via `publishCommittee`
+
+## Parameters
+
+| Parameter                   | Sepolia Value | Description                         |
+| --------------------------- | ------------- | ----------------------------------- |
+| `ticketPrice`               | 10 USDC       | Cost per ticket                     |
+| `minTicketBalance`          | 1 ticket      | Minimum to be active                |
+| `sortitionSubmissionWindow` | 10 seconds    | Time to submit winning tickets      |
+| `threshold_m`               | Varies        | Minimum operators needed for duties |
+| `threshold_n`               | Varies        | Total committee size                |
+
+## Monitoring
+
+### Events to Watch
+
+| Event                      | Meaning                                |
+| -------------------------- | -------------------------------------- |
+| `CommitteeRequested`       | New committee formation started        |
+| `TicketSubmitted`          | A ticket was submitted for selection   |
+| `CommitteeFinalized`       | Committee members confirmed            |
+| `CommitteeFormationFailed` | Not enough operators submitted tickets |
+| `CommitteePublished`       | Aggregated public key ready            |
+
+### Log Messages
+
+Watch your node logs for:
+
+- `"This node was SELECTED for sortition"` - You have a winning ticket for an E3
+- `"This node was NOT selected for sortition"` - Your tickets didn't score low enough
+- `"Ticket generated for score sortition"` - Winning ticket emitted to the event bus
+- `"Ciphernode was not selected"` - Node wasn't in the selection set
+- `"Performing Sortition with buffer"` - Sortition started (shows threshold_m, threshold_n, buffer)
+- `"Node is in finalized committee"` - Committee confirmed, CiphernodeSelected emitted
+
+## Troubleshooting
+
+| Symptom                         | Possible Cause                        | Solution                         |
+| ------------------------------- | ------------------------------------- | -------------------------------- |
+| Never being selected            | Low ticket count relative to peers    | Add more tickets                 |
+| `isActive` is false             | Below minimum tickets or license bond | Top up tickets or rebond license |
+| `SubmissionWindowClosed` errors | RPC latency or slow submission        | Use faster RPC, check network    |
+| Committee missing your operator | Submission didn't succeed             | Check logs, retry next round     |
+
+## Best Practices
+
+1. **Stagger ticket top-ups** - Avoid last-minute gas competition
+2. **Alert on missed submissions** - Human intervention before committee deadlines
+3. **Batch networks separately** - Run separate CLI instances per chain
+4. **Track governance changes** - `sortitionSubmissionWindow`, `ticketPrice`, and
+   `licenseRequiredBond` may change
+
+## Next Steps
+
+- **[Exits, Rewards & Slashing](./exits-and-slashing)** - Understand rewards and how to exit safely

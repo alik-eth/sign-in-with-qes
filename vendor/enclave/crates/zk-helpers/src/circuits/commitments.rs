@@ -1,0 +1,726 @@
+// SPDX-License-Identifier: LGPL-3.0-only
+//
+// This file is provided WITHOUT ANY WARRANTY;
+// without even the implied warranty of MERCHANTABILITY
+// or FITNESS FOR A PARTICULAR PURPOSE.
+
+//! Commitment computation functions for zero-knowledge circuits.
+//!
+//! This module provides functions to compute commitments to various cryptographic objects
+//! (polynomials, public keys, secret keys, shares, etc.) using the SAFE sponge hash function.
+//! All functions match the corresponding Noir circuit implementations exactly.
+
+use crate::packing::flatten;
+use crate::utils::compute_safe;
+use ark_bn254::Fr as Field;
+use ark_ff::BigInteger;
+use ark_ff::PrimeField;
+use e3_polynomial::{CrtPolynomial, Polynomial};
+use num_bigint::BigInt;
+use std::slice::from_ref;
+
+// ============================================================================
+// DOMAIN SEPARATORS
+// ============================================================================
+
+/// String: "PK"
+const DS_PK: [u8; 64] = [
+    0x50, 0x4b, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+];
+
+/// String: "PK_GENERATION"
+const DS_PK_GENERATION: [u8; 64] = [
+    0x50, 0x4b, 0x5f, 0x47, 0x45, 0x4e, 0x45, 0x52, 0x41, 0x54, 0x49, 0x4f, 0x4e, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+];
+
+/// String: "SHARE_COMPUTATION"
+const DS_SHARE_COMPUTATION: [u8; 64] = [
+    0x53, 0x48, 0x41, 0x52, 0x45, 0x5f, 0x43, 0x4f, 0x4d, 0x50, 0x55, 0x54, 0x41, 0x54, 0x49, 0x4f,
+    0x4e, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+];
+
+/// String: "SHARE_ENCRYPTION"
+const DS_SHARE_ENCRYPTION: [u8; 64] = [
+    0x53, 0x48, 0x41, 0x52, 0x45, 0x5f, 0x45, 0x4e, 0x43, 0x52, 0x59, 0x50, 0x54, 0x49, 0x4f, 0x4e,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+];
+
+/// String: "PK_AGGREGATION"
+const DS_PK_AGGREGATION: [u8; 64] = [
+    0x50, 0x4b, 0x5f, 0x41, 0x47, 0x47, 0x52, 0x45, 0x47, 0x41, 0x54, 0x49, 0x4f, 0x4e, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+];
+
+/// Domain separator for general-purpose ciphertext commitments.
+/// String: "CIPHERTEXT"
+const DS_CIPHERTEXT: [u8; 64] = [
+    0x43, 0x49, 0x50, 0x48, 0x45, 0x52, 0x54, 0x45, 0x58, 0x54, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+];
+
+/// String: "AGGREGATED_SHARES"
+const DS_AGGREGATED_SHARES: [u8; 64] = [
+    0x41, 0x47, 0x47, 0x52, 0x45, 0x47, 0x41, 0x54, 0x45, 0x44, 0x5f, 0x53, 0x48, 0x41, 0x52, 0x45,
+    0x53, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+];
+
+/// String: "THRESHOLD_DECRYPTION_SHARE"
+const DS_THRESHOLD_DECRYPTION_SHARE: [u8; 64] = [
+    0x54, 0x48, 0x52, 0x45, 0x53, 0x48, 0x4f, 0x4c, 0x44, 0x5f, 0x44, 0x45, 0x43, 0x52, 0x59, 0x50,
+    0x54, 0x49, 0x4f, 0x4e, 0x5f, 0x53, 0x48, 0x41, 0x52, 0x45, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+];
+
+/// String: "VK_HASH"
+const DS_VK_HASH: [u8; 64] = [
+    0x56, 0x4b, 0x5f, 0x48, 0x41, 0x53, 0x48, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+];
+
+/// String: "RECURSIVE_AGGREGATION"
+const DS_RECURSIVE_AGGREGATION: [u8; 64] = [
+    0x52, 0x45, 0x43, 0x55, 0x52, 0x53, 0x49, 0x56, 0x45, 0x5f, 0x41, 0x47, 0x47, 0x52, 0x45, 0x47,
+    0x41, 0x54, 0x49, 0x4f, 0x4e, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+];
+
+/// String: "CLG_PK_GENERATION"
+const DS_CLG_PK_GENERATION: [u8; 64] = [
+    0x43, 0x4c, 0x47, 0x5f, 0x50, 0x4b, 0x5f, 0x47, 0x45, 0x4e, 0x45, 0x52, 0x41, 0x54, 0x49, 0x4f,
+    0x4e, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+];
+
+/// String: "CLG_SHARE_ENCRYPTION"
+const DS_CLG_SHARE_ENCRYPTION: [u8; 64] = [
+    0x43, 0x4c, 0x47, 0x5f, 0x53, 0x48, 0x41, 0x52, 0x45, 0x5f, 0x45, 0x4e, 0x43, 0x52, 0x59, 0x50,
+    0x54, 0x49, 0x4f, 0x4e, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+];
+
+/// String: "CLG_USER_DATA_ENCRYPTION"
+const DS_CLG_USER_DATA_ENCRYPTION: [u8; 64] = [
+    0x43, 0x4c, 0x47, 0x5f, 0x55, 0x53, 0x45, 0x52, 0x5f, 0x44, 0x41, 0x54, 0x41, 0x5f, 0x45, 0x4e,
+    0x43, 0x52, 0x59, 0x50, 0x54, 0x49, 0x4f, 0x4e, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+];
+
+/// Domain separator for decryption share challenge.
+/// String: "CLG_SHARE_DECRYPTION"
+const DS_CLG_SHARE_DECRYPTION: [u8; 64] = [
+    0x43, 0x4c, 0x47, 0x5f, 0x53, 0x48, 0x41, 0x52, 0x45, 0x5f, 0x44, 0x45, 0x43, 0x52, 0x59, 0x50,
+    0x54, 0x49, 0x4f, 0x4e, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+];
+
+// ============================================================================
+// WRAPPERS
+// ============================================================================
+
+/// Compute commitments using SAFE sponge with the given domain separator and payload.
+///
+/// This matches the Noir `compute_commitments` function exactly.
+///
+/// # Arguments
+/// * `payload` - Vector of field elements to hash
+/// * `domain_separator` - Domain separator for cross-protocol security
+/// * `io_pattern` - IO pattern `[ABSORB(input_size), SQUEEZE(output_size)]`
+///
+/// # Returns
+/// A vector of field elements from the sponge
+pub fn compute_commitments(
+    payload: Vec<Field>,
+    domain_separator: [u8; 64],
+    io_pattern: [u32; 2],
+) -> Vec<Field> {
+    compute_safe(domain_separator, payload, io_pattern)
+}
+
+/// Combine verification-key hashes with the `VK_HASH` domain separator (SAFE sponge).
+///
+/// Matches Noir `lib::math::commitments::compute_vk_hash`.
+pub fn compute_vk_hash(vk_hashes: Vec<Field>) -> Field {
+    let input_size = vk_hashes.len() as u32;
+    let io_pattern = [0x80000000 | input_size, 1];
+    compute_commitments(vk_hashes, DS_VK_HASH, io_pattern)[0]
+}
+
+// ============================================================================
+// COMMITMENTS
+// ============================================================================
+
+/// Compute a commitment to the correct DKG public key polynomials by flattening them and hashing.
+///
+/// This matches the Noir `compute_pk_generation_commitment` function exactly.
+///
+/// # Arguments
+/// * `pk0` - First component of the correct DKG public key (one vector per modulus)
+/// * `pk1` - Second component of the correct DKG public key (one vector per modulus)
+/// * `bit_pk` - The bit width for public key coefficient bounds
+///
+/// # Returns
+/// A `BigInt` representing the commitment hash value
+pub fn compute_dkg_pk_commitment(pk0: &CrtPolynomial, pk1: &CrtPolynomial, bit_pk: u32) -> BigInt {
+    let mut payload = Vec::new();
+    payload = flatten(payload, &pk0.limbs, bit_pk);
+    payload = flatten(payload, &pk1.limbs, bit_pk);
+
+    let input_size = payload.len() as u32;
+    let io_pattern = [0x80000000 | input_size, 1];
+
+    let commitment_field = compute_commitments(payload, DS_PK, io_pattern)[0];
+    let commitment_bytes = commitment_field.into_bigint().to_bytes_le();
+    BigInt::from_bytes_le(num_bigint::Sign::Plus, &commitment_bytes)
+}
+
+/// Compute a commitment to the threshold public key polynomials by flattening them and hashing.
+///
+/// This matches the Noir `compute_threshold_pk_commitment` function exactly.
+///
+/// # Arguments
+/// * `pk0` - First component of the thershold public key (CRT limbs)
+/// * `pk1` - Second component of the thershold public key (CRT limbs)
+/// * `bit_pk` - The bit width for public key coefficient bounds
+///
+/// # Returns
+/// A `BigInt` representing the commitment hash value
+pub fn compute_threshold_pk_commitment(
+    pk0: &CrtPolynomial,
+    pk1: &CrtPolynomial,
+    bit_pk: u32,
+) -> BigInt {
+    let mut payload = Vec::new();
+    payload = flatten(payload, &pk0.limbs, bit_pk);
+    payload = flatten(payload, &pk1.limbs, bit_pk);
+
+    let input_size = payload.len() as u32;
+    let io_pattern = [0x80000000 | input_size, 1];
+
+    let commitment_field = compute_commitments(payload, DS_PK_GENERATION, io_pattern)[0];
+    let commitment_bytes = commitment_field.into_bigint().to_bytes_le();
+    BigInt::from_bytes_le(num_bigint::Sign::Plus, &commitment_bytes)
+}
+
+/// Compute the pk_commitment for a serialized `PublicKeyShare`, matching what the C1 circuit outputs.
+///
+/// Deserializes the keyshare, extracts the pk0 polynomial, and hashes it
+/// together with the CRP (pk1) to produce the commitment. Returns 32
+/// big-endian bytes, ready to compare against
+/// `Proof::extract_output("pk_commitment")` from a C1 proof.
+///
+/// The caller supplies pre-built `params` and `crp` so that batch calls
+/// (multiple keyshares with the same parameters) don't rebuild them each time.
+pub fn compute_pk_commitment_from_keyshare_bytes(
+    keyshare_bytes: &[u8],
+    params: &std::sync::Arc<fhe::bfv::BfvParameters>,
+    crp: &fhe::mbfv::CommonRandomPoly,
+) -> Result<[u8; 32], crate::CircuitsErrors> {
+    let bit_pk = crate::compute_modulus_bit(params);
+    let moduli = params.moduli();
+
+    let pk_share = fhe::mbfv::PublicKeyShare::deserialize(keyshare_bytes, params, crp.clone())
+        .map_err(|e| {
+            crate::CircuitsErrors::Other(format!("PublicKeyShare deserialize: {:?}", e))
+        })?;
+
+    let mut pk0 = CrtPolynomial::from_fhe_polynomial(&pk_share.p0_share());
+    pk0.reverse();
+    pk0.center(moduli)
+        .map_err(|e| crate::CircuitsErrors::Other(format!("pk0 center: {}", e)))?;
+
+    let mut pk1 = CrtPolynomial::from_fhe_polynomial(&crp.poly());
+    pk1.reverse();
+    pk1.center(moduli)
+        .map_err(|e| crate::CircuitsErrors::Other(format!("pk1 center: {}", e)))?;
+
+    let commitment = compute_threshold_pk_commitment(&pk0, &pk1, bit_pk);
+    let (_, be_bytes) = commitment.to_bytes_be();
+    let mut padded = [0u8; 32];
+    let start = 32usize.saturating_sub(be_bytes.len());
+    padded[start..].copy_from_slice(&be_bytes[..be_bytes.len().min(32)]);
+    Ok(padded)
+}
+
+/// Compute a commitment to the threshold secret key share by flattening it and hashing.
+///
+/// This matches the Noir `compute_share_computation_sk_commitment` function exactly.
+///
+/// # Arguments
+/// * `sk` - Threshold secret key polynomial
+/// * `bit_sk` - The bit width for threshold secret key share coefficient bounds
+///
+/// # Returns
+/// A `BigInt` representing the commitment hash value
+pub fn compute_share_computation_sk_commitment(sk: &Polynomial, bit_sk: u32) -> BigInt {
+    let mut payload = Vec::new();
+    payload = flatten(payload, from_ref(sk), bit_sk);
+
+    let input_size = payload.len() as u32;
+    let io_pattern = [0x80000000 | input_size, 1];
+
+    let commitment_field = compute_commitments(payload, DS_SHARE_COMPUTATION, io_pattern)[0];
+    let commitment_bytes = commitment_field.into_bigint().to_bytes_le();
+    BigInt::from_bytes_le(num_bigint::Sign::Plus, &commitment_bytes)
+}
+
+/// Compute a commitment to the threshold smudging noise share by flattening it and hashing.
+///
+/// This matches the Noir `compute_share_computation_e_sm_commitment` function exactly.
+///
+/// # Arguments
+/// * `e_sm` - Threshold smudging noise polynomial (CRT limbs)
+/// * `bit_e_sm` - The bit width for threshold smudging noise share coefficient bounds
+///
+/// # Returns
+/// A `BigInt` representing the commitment hash value
+pub fn compute_share_computation_e_sm_commitment(e_sm: &CrtPolynomial, bit_e_sm: u32) -> BigInt {
+    let mut payload = Vec::new();
+    payload = flatten(payload, &e_sm.limbs, bit_e_sm);
+
+    let input_size = payload.len() as u32;
+    let io_pattern = [0x80000000 | input_size, 1];
+
+    let commitment_field = compute_commitments(payload, DS_SHARE_COMPUTATION, io_pattern)[0];
+    let commitment_bytes = commitment_field.into_bigint().to_bytes_le();
+    BigInt::from_bytes_le(num_bigint::Sign::Plus, &commitment_bytes)
+}
+
+/// Compute share encryption commitment from message polynomial.
+///
+/// This matches the Noir `compute_share_encryption_commitment_from_message` function exactly.
+///
+/// # Arguments
+/// * `message` - Message polynomial
+/// * `bit_msg` - The bit width for message coefficient bounds
+///
+/// # Returns
+/// A `BigInt` representing the commitment hash value
+pub fn compute_share_encryption_commitment_from_message(
+    message: &Polynomial,
+    bit_msg: u32,
+) -> BigInt {
+    let mut payload = Vec::new();
+    payload = flatten(payload, from_ref(message), bit_msg);
+
+    let input_size = payload.len() as u32;
+    let io_pattern = [0x80000000 | input_size, 1];
+
+    let commitment_field = compute_commitments(payload, DS_SHARE_ENCRYPTION, io_pattern)[0];
+    let commitment_bytes = commitment_field.into_bigint().to_bytes_le();
+    BigInt::from_bytes_le(num_bigint::Sign::Plus, &commitment_bytes)
+}
+
+/// Compute threshold public key aggregation commitment.
+///
+/// This matches the Noir `compute_pk_aggregation_commitment` function exactly.
+///
+/// # Arguments
+/// * `pk0` - First component of the threshold public key (CRT limbs)
+/// * `pk1` - Second component of the threshold public key (CRT limbs)
+/// * `bit_pk` - The bit width for threshold public key coefficient bounds
+///
+/// # Returns
+/// A `BigInt` representing the commitment hash value
+pub fn compute_pk_aggregation_commitment(
+    pk0: &CrtPolynomial,
+    pk1: &CrtPolynomial,
+    bit_pk: u32,
+) -> BigInt {
+    let mut payload0 = Vec::new();
+    payload0 = flatten(payload0, &pk0.limbs, bit_pk);
+    let io = [0x80000000 | payload0.len() as u32, 1];
+    let commit_pk0 = compute_commitments(payload0, DS_PK_AGGREGATION, io)[0];
+
+    let mut payload1 = Vec::new();
+    payload1 = flatten(payload1, &pk1.limbs, bit_pk);
+    let commit_pk1 = compute_commitments(payload1, DS_PK_AGGREGATION, io)[0];
+
+    let inputs = vec![commit_pk0, commit_pk1];
+    let io = [0x80000000 | inputs.len() as u32, 1];
+    let commitment_field = compute_commitments(inputs, DS_PK_AGGREGATION, io)[0];
+    let commitment_bytes = commitment_field.into_bigint().to_bytes_le();
+
+    BigInt::from_bytes_le(num_bigint::Sign::Plus, &commitment_bytes)
+}
+
+/// Compute aggregation commitment.
+///
+/// This matches the Noir `compute_recursive_aggregation_commitment` function exactly.
+///
+/// # Arguments
+/// * `payload` - Prepared payload as a vector of field elements
+///
+/// # Returns
+/// A `BigInt` representing the commitment hash value
+pub fn compute_recursive_aggregation_commitment(payload: Vec<Field>) -> BigInt {
+    let input_size = payload.len() as u32;
+    let io_pattern = [0x80000000 | input_size, 1];
+
+    let commitment_field = compute_commitments(payload, DS_RECURSIVE_AGGREGATION, io_pattern)[0];
+    let commitment_bytes = commitment_field.into_bigint().to_bytes_le();
+    BigInt::from_bytes_le(num_bigint::Sign::Plus, &commitment_bytes)
+}
+
+/// Compute CRISP ciphertext commitment.
+///
+/// Matches the Noir `compute_ciphertext_commitment` exactly: commits ct0 and ct1
+/// separately, then hashes the two commitments together.
+///
+/// # Arguments
+/// * `ct0` - First component of the ciphertext (CRT limbs)
+/// * `ct1` - Second component of the ciphertext (CRT limbs)
+/// * `bit_ct` - The bit width for ciphertext coefficient bounds
+///
+/// # Returns
+/// A `BigInt` representing the commitment hash value
+pub fn compute_ciphertext_commitment(
+    ct0: &CrtPolynomial,
+    ct1: &CrtPolynomial,
+    bit_ct: u32,
+) -> BigInt {
+    let payload0 = flatten(Vec::new(), &ct0.limbs, bit_ct);
+    let io = [0x80000000 | payload0.len() as u32, 1];
+    let commit_ct0 = compute_commitments(payload0, DS_CIPHERTEXT, io)[0];
+
+    let payload1 = flatten(Vec::new(), &ct1.limbs, bit_ct);
+    let commit_ct1 = compute_commitments(payload1, DS_CIPHERTEXT, io)[0];
+
+    let inputs = vec![commit_ct0, commit_ct1];
+    let io = [0x80000000 | inputs.len() as u32, 1];
+    let commitment_field = compute_commitments(inputs, DS_CIPHERTEXT, io)[0];
+    let commitment_bytes = commitment_field.into_bigint().to_bytes_le();
+
+    BigInt::from_bytes_le(num_bigint::Sign::Plus, &commitment_bytes)
+}
+
+/// Compute aggregated shares commitment (either sk_shares or e_sm_shares).
+///
+/// This matches the Noir `compute_aggregated_shares_commitment` function exactly.
+///
+/// # Arguments
+/// * `agg_shares` - Aggregated share polynomial (CRT limbs)
+/// * `bit_msg` - The bit width for message coefficient bounds
+///
+/// # Returns
+/// A `BigInt` representing the commitment hash value
+pub fn compute_aggregated_shares_commitment(agg_shares: &CrtPolynomial, bit_msg: u32) -> BigInt {
+    let mut payload = Vec::new();
+    payload = flatten(payload, &agg_shares.limbs, bit_msg);
+
+    let input_size = payload.len() as u32;
+    let io_pattern = [0x80000000 | input_size, 1];
+
+    let commitment_field = compute_commitments(payload, DS_AGGREGATED_SHARES, io_pattern)[0];
+    let commitment_bytes = commitment_field.into_bigint().to_bytes_le();
+    BigInt::from_bytes_le(num_bigint::Sign::Plus, &commitment_bytes)
+}
+
+// ============================================================================
+// THRESHOLD DECRYPTION SHARES (C6 / C7)
+// ============================================================================
+
+fn truncate_crt_polynomial_to_max_coeffs(crt: &CrtPolynomial, max_len: usize) -> CrtPolynomial {
+    let limbs = crt
+        .limbs
+        .iter()
+        .map(|limb| {
+            let v: Vec<_> = limb.coefficients().iter().take(max_len).cloned().collect();
+            Polynomial::new(v)
+        })
+        .collect();
+    CrtPolynomial::new(limbs)
+}
+
+/// Commitment to a threshold decryption share: all CRT limbs, first `max_k` coefficients
+/// per limb (matches Noir `compute_threshold_decryption_share_commitment`).
+///
+/// `native_coeff_bit` must be the max bit width of coefficients in \([0, q_l)\) per CRT limb.
+pub fn compute_threshold_decryption_share_commitment(
+    d_share: &CrtPolynomial,
+    native_coeff_bit: u32,
+    max_k: usize,
+) -> BigInt {
+    let truncated = truncate_crt_polynomial_to_max_coeffs(d_share, max_k);
+    let mut payload = Vec::new();
+    payload = flatten(payload, &truncated.limbs, native_coeff_bit);
+
+    let input_size = payload.len() as u32;
+    let io_pattern = [0x80000000 | input_size, 1];
+
+    let commitment_field =
+        compute_commitments(payload, DS_THRESHOLD_DECRYPTION_SHARE, io_pattern)[0];
+    let commitment_bytes = commitment_field.into_bigint().to_bytes_le();
+    BigInt::from_bytes_le(num_bigint::Sign::Plus, &commitment_bytes)
+}
+
+// ============================================================================
+// COMMITMENTS FOR CHALLENGES
+// ============================================================================
+
+/// Compute public key generation challenge.
+///
+/// This matches the Noir `compute_threshold_pk_challenge` function exactly.
+///
+/// # Arguments
+/// * `payload` - Prepared payload as a vector of field elements
+///
+/// # Returns
+/// A `BigInt` representing the commitment hash value
+pub fn compute_threshold_pk_challenge(payload: Vec<Field>) -> BigInt {
+    let input_size = payload.len() as u32;
+    let io_pattern = [0x80000000 | input_size, 1];
+
+    let challenge_field = compute_commitments(payload, DS_CLG_PK_GENERATION, io_pattern)[0];
+    let challenge_bytes = challenge_field.into_bigint().to_bytes_le();
+    BigInt::from_bytes_le(num_bigint::Sign::Plus, &challenge_bytes)
+}
+
+/// Compute share encryption challenge.
+///
+/// This matches the Noir `compute_share_encryption_challenge` function exactly.
+///
+/// # Arguments
+/// * `payload` - Prepared payload as a vector of field elements
+/// * `l` - Number of moduli
+///
+/// # Returns
+/// A vector of `BigInt` challenges (2*L elements)
+pub fn compute_share_encryption_challenge(payload: Vec<Field>, l: usize) -> Vec<BigInt> {
+    let input_size = payload.len() as u32;
+    let io_pattern = [0x80000000 | input_size, (2 * l as u32)];
+
+    compute_commitments(payload, DS_CLG_SHARE_ENCRYPTION, io_pattern)
+        .into_iter()
+        .map(|challenge_field| {
+            let challenge_bytes = challenge_field.into_bigint().to_bytes_le();
+            BigInt::from_bytes_le(num_bigint::Sign::Plus, &challenge_bytes)
+        })
+        .collect()
+}
+
+/// Compute User Data Encryption challenge commitment.
+///
+/// This matches the Noir `compute_user_data_encryption_challenge_commitment` function exactly.
+/// Verifies pk_commitment using pk0is and pk1is, then generates challenges from gammas_payload.
+///
+/// # Arguments
+/// * `pk0is` - First component of public keys (CRT limbs)
+/// * `pk1is` - Second component of public keys (CRT limbs)
+/// * `gammas_payload` - Payload for generating challenges
+/// * `pk_commitment` - Expected public key commitment value
+/// * `bit_pk` - The bit width for public key coefficient bounds
+/// * `l` - Number of moduli
+///
+/// # Returns
+/// A vector of `BigInt` challenges (2*L elements)
+///
+/// # Panics
+/// Panics if the computed public key commitment doesn't match `pk_commitment`
+pub fn compute_user_data_encryption_challenge_commitment(
+    pk0is: &CrtPolynomial,
+    pk1is: &CrtPolynomial,
+    gammas_payload: Vec<Field>,
+    pk_commitment: &BigInt,
+    bit_pk: u32,
+    l: usize,
+) -> Vec<BigInt> {
+    let computed_pk_commitment = compute_pk_aggregation_commitment(pk0is, pk1is, bit_pk);
+    if computed_pk_commitment != *pk_commitment {
+        panic!(
+            "PK commitment mismatch in User Data Encryption circuit: expected {}, got {}",
+            pk_commitment, computed_pk_commitment
+        );
+    }
+
+    let input_size = gammas_payload.len() as u32;
+    let io_pattern = [0x80000000 | input_size, (2 * l as u32)];
+
+    compute_commitments(gammas_payload, DS_CLG_USER_DATA_ENCRYPTION, io_pattern)
+        .into_iter()
+        .map(|challenge_field| {
+            let challenge_bytes = challenge_field.into_bigint().to_bytes_le();
+            BigInt::from_bytes_le(num_bigint::Sign::Plus, &challenge_bytes)
+        })
+        .collect()
+}
+
+/// Compute threshold share decryption challenge.
+///
+/// This matches the Noir `compute_threshold_share_decryption_challenge` function exactly.
+///
+/// # Arguments
+/// * `payload` - Prepared payload as a vector of field elements
+///
+/// # Returns
+/// A `BigInt` representing the commitment hash value
+pub fn compute_threshold_share_decryption_challenge(payload: Vec<Field>) -> BigInt {
+    let input_size = payload.len() as u32;
+    let io_pattern = [0x80000000 | input_size, 1];
+
+    let commitment_field = compute_commitments(payload, DS_CLG_SHARE_DECRYPTION, io_pattern)[0];
+    let commitment_bytes = commitment_field.into_bigint().to_bytes_le();
+    BigInt::from_bytes_le(num_bigint::Sign::Plus, &commitment_bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use e3_polynomial::CrtPolynomial;
+
+    fn field_to_bigint(value: Field) -> BigInt {
+        let bytes = value.into_bigint().to_bytes_le();
+        BigInt::from_bytes_le(num_bigint::Sign::Plus, &bytes)
+    }
+
+    #[test]
+    fn compute_ciphertext_commitment_matches_manual_payload() {
+        let bit_ct = 4;
+        let ct0 = CrtPolynomial::from_bigint_vectors(vec![vec![BigInt::from(1), BigInt::from(2)]]);
+        let ct1 = CrtPolynomial::from_bigint_vectors(vec![vec![BigInt::from(3), BigInt::from(4)]]);
+
+        let mut payload0 = Vec::new();
+        payload0 = flatten(payload0, &ct0.limbs, bit_ct);
+        let io = [0x80000000 | payload0.len() as u32, 1];
+        let commit_ct0 = compute_commitments(payload0, DS_CIPHERTEXT, io)[0];
+
+        let mut payload1 = Vec::new();
+        payload1 = flatten(payload1, &ct1.limbs, bit_ct);
+        let io = [0x80000000 | payload1.len() as u32, 1];
+        let commit_ct1 = compute_commitments(payload1, DS_CIPHERTEXT, io)[0];
+
+        let inputs = vec![commit_ct0, commit_ct1];
+        let io = [0x80000000 | inputs.len() as u32, 1];
+        let expected = field_to_bigint(compute_commitments(inputs, DS_CIPHERTEXT, io)[0]);
+
+        let actual = compute_ciphertext_commitment(&ct0, &ct1, bit_ct);
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn compute_threshold_pk_challenge_returns_single_bigint() {
+        let payload = vec![Field::from(1u64), Field::from(2u64)];
+        let input_size = payload.len() as u32;
+        let io_pattern = [0x80000000 | input_size, 1];
+        let expected_challenge = field_to_bigint(
+            compute_commitments(payload.clone(), DS_CLG_PK_GENERATION, io_pattern)[0],
+        );
+
+        let challenge = compute_threshold_pk_challenge(payload);
+        assert_eq!(challenge, expected_challenge);
+    }
+
+    #[test]
+    fn compute_share_encryption_challenge_returns_2l_elements() {
+        let payload = vec![Field::from(1u64), Field::from(2u64)];
+        let l = 3;
+
+        let challenges = compute_share_encryption_challenge(payload, l);
+        assert_eq!(challenges.len(), 2 * l);
+    }
+
+    #[test]
+    fn compute_recursive_aggregation_commitment_matches_manual_payload() {
+        let payload = vec![Field::from(1u64), Field::from(2u64)];
+
+        let input_size = payload.len() as u32;
+        let io_pattern = [0x80000000 | input_size, 1];
+        let expected = field_to_bigint(
+            compute_commitments(payload.clone(), DS_RECURSIVE_AGGREGATION, io_pattern)[0],
+        );
+
+        let actual = compute_recursive_aggregation_commitment(payload);
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn compute_threshold_share_decryption_challenge_returns_single_bigint() {
+        let payload = vec![Field::from(1u64), Field::from(2u64)];
+
+        let input_size = payload.len() as u32;
+        let io_pattern = [0x80000000 | input_size, 1];
+        let expected = field_to_bigint(
+            compute_commitments(payload.clone(), DS_CLG_SHARE_DECRYPTION, io_pattern)[0],
+        );
+
+        let actual = compute_threshold_share_decryption_challenge(payload);
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn compute_vk_hash_matches_manual_commitment() {
+        let vk_hashes = vec![
+            Field::from(7u64),
+            Field::from(8u64),
+            Field::from(9u64),
+            Field::from(10u64),
+        ];
+        let input_size = vk_hashes.len() as u32;
+        let io_pattern = [0x80000000 | input_size, 1];
+        let expected = compute_commitments(vk_hashes.clone(), super::DS_VK_HASH, io_pattern)[0];
+        assert_eq!(compute_vk_hash(vk_hashes), expected);
+    }
+
+    #[test]
+    fn compute_pk_commitment_from_keyshare_roundtrip() {
+        use e3_fhe_params::{
+            build_pair_for_preset, create_deterministic_crp_from_default_seed, BfvPreset,
+        };
+        use fhe::bfv::SecretKey;
+        use fhe::mbfv::PublicKeyShare;
+        use fhe_traits::Serialize;
+        use rand::rngs::OsRng;
+
+        let preset = BfvPreset::InsecureThreshold512;
+        let (params, _) = build_pair_for_preset(preset).unwrap();
+        let crp = create_deterministic_crp_from_default_seed(&params);
+
+        // Generate a real keyshare
+        let sk = SecretKey::random(&params, &mut OsRng);
+        let pk_share = PublicKeyShare::new(&sk, crp.clone(), &mut OsRng).unwrap();
+        let ks_bytes = pk_share.to_bytes();
+
+        // Compute commitment via the helper
+        let commitment =
+            compute_pk_commitment_from_keyshare_bytes(&ks_bytes, &params, &crp).unwrap();
+
+        // Compute commitment manually (same steps as PkAggInputs::compute)
+        let bit_pk = crate::compute_modulus_bit(&params);
+        let mut pk0 = CrtPolynomial::from_fhe_polynomial(&pk_share.p0_share());
+        pk0.reverse();
+        pk0.center(params.moduli()).unwrap();
+        let mut pk1 = CrtPolynomial::from_fhe_polynomial(&crp.poly());
+        pk1.reverse();
+        pk1.center(params.moduli()).unwrap();
+        let expected = compute_threshold_pk_commitment(&pk0, &pk1, bit_pk);
+        let (_, be_bytes) = expected.to_bytes_be();
+        let mut expected_padded = [0u8; 32];
+        let start = 32usize.saturating_sub(be_bytes.len());
+        expected_padded[start..].copy_from_slice(&be_bytes[..be_bytes.len().min(32)]);
+
+        assert_eq!(commitment, expected_padded);
+    }
+}

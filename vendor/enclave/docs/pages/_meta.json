@@ -1,0 +1,123 @@
+{
+  "index": {
+    "display": "hidden",
+    "title": "Home"
+  },
+  "-- Overview": {
+    "type": "separator",
+    "title": "Overview"
+  },
+  "introduction": {
+    "title": "Introduction"
+  },
+  "what-is-e3": {
+    "title": "What is an E3?"
+  },
+  "architecture-overview": {
+    "title": "Architecture Overview"
+  },
+  "computation-flow": {
+    "title": "E3 Computation Flow"
+  },
+  "cryptography": {
+    "title": "Cryptography"
+  },
+  "use-cases": {
+    "title": "Use Cases"
+  },
+  "building-with-enclave": {
+    "title": "Building with Interfold"
+  },
+  "best-practices": {
+    "title": "Best Practices"
+  },
+  "requestor-guide": {
+    "title": "Requestor Guide"
+  },
+  "-- Getting Started": {
+    "type": "separator",
+    "title": "Getting Started"
+  },
+  "installation": {
+    "title": "Installation"
+  },
+  "quick-start": {
+    "title": "Quick Start"
+  },
+  "hello-world-tutorial": {
+    "title": "Hello World"
+  },
+  "-- Tutorials": {
+    "type": "separator",
+    "title": "Tutorials"
+  },
+  "tutorials": {
+    "title": "Tutorials"
+  },
+  "-- Tooling": {
+    "type": "separator",
+    "title": "Tooling"
+  },
+  "project-template": {
+    "title": "Project Template"
+  },
+  "sdk": {
+    "title": "Interfold SDK"
+  },
+  "setting-up-server": {
+    "title": "Setting Up the Server"
+  },
+  "noir-circuits": {
+    "title": "Noir Circuits"
+  },
+  "-- Build an E3": {
+    "type": "separator",
+    "title": "Build an E3 Program"
+  },
+  "getting-started": {
+    "title": "Getting Started"
+  },
+  "write-secure-program": {
+    "title": "Writing the Secure Process"
+  },
+  "write-e3-contract": {
+    "title": "Writing the E3 Program Contract"
+  },
+  "compute-provider": {
+    "title": "Compute Provider Setup"
+  },
+  "putting-it-together": {
+    "title": "Putting It All Together"
+  },
+  "-- Operations": {
+    "type": "separator",
+    "title": "Operations"
+  },
+  "ciphernode-operators": {
+    "title": "Ciphernode Operators"
+  },
+  "build-e3": {
+    "display": "hidden"
+  },
+  "-- Examples": {
+    "type": "separator",
+    "title": "Examples"
+  },
+  "CRISP": {
+    "title": "CRISP"
+  },
+  "-- Internals": {
+    "type": "separator",
+    "title": "Internals"
+  },
+  "internals": {
+    "title": "Technical Deep Dives"
+  },
+  "-- Reference": {
+    "type": "separator",
+    "title": "Reference"
+  },
+  "whitepaper": {
+    "title": "Whitepaper"
+  }
+}

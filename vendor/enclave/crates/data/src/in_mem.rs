@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: LGPL-3.0-only
+//
+// This file is provided WITHOUT ANY WARRANTY;
+// without even the implied warranty of MERCHANTABILITY
+// or FITNESS FOR A PARTICULAR PURPOSE.
+
+use actix::{Actor, Handler, Message};
+use anyhow::{Context, Result};
+use e3_events::{Flush, Get, Insert, InsertBatch, InsertSync, Remove};
+use e3_utils::MAILBOX_LIMIT;
+use std::collections::BTreeMap;
+
+#[derive(Message, Clone, Debug, PartialEq, Eq, Hash)]
+#[rtype(result = "Vec<DataOp>")]
+pub struct GetLog;
+
+#[derive(Message, Clone, Debug, PartialEq, Eq, Hash)]
+#[rtype(result = "anyhow::Result<Vec<u8>>")]
+pub struct GetDump;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum DataOp {
+    Insert(Insert),
+    Remove(Remove),
+}
+
+pub struct InMemStore {
+    db: BTreeMap<Vec<u8>, Vec<u8>>,
+    log: Vec<DataOp>,
+    capture: bool,
+}
+
+impl Actor for InMemStore {
+    type Context = actix::Context<Self>;
+    fn started(&mut self, ctx: &mut Self::Context) {
+        ctx.set_mailbox_capacity(MAILBOX_LIMIT)
+    }
+}
+
+impl InMemStore {
+    pub fn new(capture: bool) -> Self {
+        Self {
+            db: BTreeMap::new(),
+            capture,
+            log: vec![],
+        }
+    }
+
+    pub fn get_dump(&self) -> Result<Vec<u8>> {
+        bincode::serialize(&self.db.clone()).context("Error serializing BTreeMap")
+    }
+
+    pub fn from_dump(db: Vec<u8>, capture: bool) -> anyhow::Result<Self> {
+        Ok(Self {
+            db: bincode::deserialize(&db).context("Error deserializing BTreeMap")?,
+            capture,
+            log: vec![],
+        })
+    }
+}
+
+// Add a BatchInsert event that contains multiple Insert messages
+// Use the Responder pattern to manage the response
+// Have a proxy actor hold the Inserts until the BatchInsert event is called
+
+impl Handler<Insert> for InMemStore {
+    type Result = ();
+    fn handle(&mut self, event: Insert, _: &mut Self::Context) {
+        // insert data into sled
+        self.db.insert(event.key().to_vec(), event.value().to_vec());
+
+        if self.capture {
+            self.log.push(DataOp::Insert(event));
+        }
+    }
+}
+
+impl Handler<InsertBatch> for InMemStore {
+    type Result = ();
+    fn handle(&mut self, msg: InsertBatch, _: &mut Self::Context) -> Self::Result {
+        for cmd in msg.commands() {
+            self.db.insert(cmd.key().to_owned(), cmd.value().to_owned());
+            if self.capture {
+                self.log.push(DataOp::Insert(cmd.clone()));
+            }
+        }
+    }
+}
+
+impl Handler<InsertSync> for InMemStore {
+    type Result = Result<()>;
+
+    fn handle(&mut self, event: InsertSync, _: &mut Self::Context) -> Self::Result {
+        self.db.insert(event.key().to_vec(), event.value().to_vec());
+        if self.capture {
+            self.log.push(DataOp::Insert(event.into()));
+        }
+        Ok(())
+    }
+}
+
+impl Handler<Remove> for InMemStore {
+    type Result = ();
+    fn handle(&mut self, event: Remove, _: &mut Self::Context) {
+        // insert data into sled
+        self.db.remove(&event.key().to_vec());
+
+        if self.capture {
+            self.log.push(DataOp::Remove(event));
+        }
+    }
+}
+
+impl Handler<Get> for InMemStore {
+    type Result = Option<Vec<u8>>;
+    fn handle(&mut self, event: Get, _: &mut Self::Context) -> Option<Vec<u8>> {
+        let key = event.key();
+        let r = self.db.get(key);
+        r.cloned()
+    }
+}
+
+impl Handler<Flush> for InMemStore {
+    type Result = ();
+    fn handle(&mut self, _: Flush, _: &mut Self::Context) -> Self::Result {
+        // noop
+    }
+}
+
+impl Handler<GetLog> for InMemStore {
+    type Result = Vec<DataOp>;
+    fn handle(&mut self, _: GetLog, _: &mut Self::Context) -> Vec<DataOp> {
+        self.log.clone()
+    }
+}
+
+impl Handler<GetDump> for InMemStore {
+    type Result = anyhow::Result<Vec<u8>>;
+    fn handle(&mut self, _: GetDump, _: &mut Self::Context) -> Self::Result {
+        self.get_dump()
+    }
+}

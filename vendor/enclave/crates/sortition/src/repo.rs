@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: LGPL-3.0-only
+//
+// This file is provided WITHOUT ANY WARRANTY;
+// without even the implied warranty of MERCHANTABILITY
+// or FITNESS FOR A PARTICULAR PURPOSE.
+
+use crate::backends::SortitionBackend;
+use crate::sortition::NodeStateStore;
+use crate::CiphernodeSelectorState;
+use e3_data::{Repositories, Repository};
+use e3_events::{Committee, E3id, StoreKeys};
+use std::collections::HashMap;
+
+pub trait SortitionRepositoryFactory {
+    fn sortition(&self) -> Repository<HashMap<u64, SortitionBackend>>;
+}
+
+impl SortitionRepositoryFactory for Repositories {
+    fn sortition(&self) -> Repository<HashMap<u64, SortitionBackend>> {
+        Repository::new(self.store.scope(StoreKeys::sortition()))
+    }
+}
+
+pub trait CiphernodeSelectorFactory {
+    fn ciphernode_selector(&self) -> Repository<CiphernodeSelectorState>;
+}
+
+impl CiphernodeSelectorFactory for Repositories {
+    fn ciphernode_selector(&self) -> Repository<CiphernodeSelectorState> {
+        Repository::new(self.store.scope(StoreKeys::ciphernode_selector()))
+    }
+}
+
+pub trait NodeStateRepositoryFactory {
+    fn node_state(&self) -> Repository<HashMap<u64, NodeStateStore>>;
+}
+
+impl NodeStateRepositoryFactory for Repositories {
+    fn node_state(&self) -> Repository<HashMap<u64, NodeStateStore>> {
+        Repository::new(self.store.scope(StoreKeys::node_state()))
+    }
+}
+
+pub trait FinalizedCommitteesRepositoryFactory {
+    fn finalized_committees(&self) -> Repository<HashMap<E3id, Committee>>;
+}
+
+impl FinalizedCommitteesRepositoryFactory for Repositories {
+    fn finalized_committees(&self) -> Repository<HashMap<E3id, Committee>> {
+        Repository::new(self.store.scope(StoreKeys::finalized_committees()))
+    }
+}

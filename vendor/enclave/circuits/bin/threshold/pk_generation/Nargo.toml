@@ -1,0 +1,7 @@
+[package]
+name = "pk_generation"
+type = "bin"
+authors = ["Gnosis Guild / Enclave"]
+
+[dependencies]
+lib = { path = "../../../lib" }

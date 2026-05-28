@@ -1,0 +1,13 @@
+#  evm
+node_modules
+.pnpm-store
+
+# ciphernode
+target
+
+*.DS_Store
+
+dist
+
+# circuit benchmarks
+circuits/benchmarks/results_*/raw/

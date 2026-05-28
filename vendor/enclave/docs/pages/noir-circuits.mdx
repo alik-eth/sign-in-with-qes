@@ -1,0 +1,124 @@
+---
+title: 'Noir Circuits'
+description:
+  'Toolchain, repo layout, compile/lint scripts, and integration hooks for Interfold Noir circuits'
+---
+
+# Noir Circuits
+
+This page is for **building and integrating** the Noir workspace under `circuits/`: where packages
+live, which scripts to run, and how they connect to the Rust prover and on-chain verifiers.
+
+For **what** the circuits prove (PV-TBFV, phases **P1–P4**, **C0–C7**, commitments), read
+[Cryptography](./cryptography) first. For **Rust types and events** (`ProofType`, `CircuitName`,
+public inputs), use the repo’s
+[`agent/flow-trace/04_DKG_AND_COMPUTATION.md`](https://github.com/gnosisguild/enclave/blob/main/agent/flow-trace/04_DKG_AND_COMPUTATION.md).
+
+The canonical **package index** (paths, **CircuitName**, C0–C7 IDs) is
+[`circuits/README.md`](https://github.com/gnosisguild/enclave/blob/main/circuits/README.md) in the
+open-source tree—Noir sources are the source of truth; treat docs as orientation only.
+
+## Workspace layout
+
+```text
+circuits/
+├── lib/                         # Shared library (all `bin/` packages depend on this)
+│   └── src/
+│       ├── lib.nr
+│       ├── configs/             # BFV presets (default / secure / insecure / committee)
+│       ├── core/dkg/            # C0, C2–C4 (core logic)
+│       ├── core/threshold/      # C1, C5, P3, C6, C7 (core logic)
+│       └── math/                # Polynomials, SAFE sponge, ModU128, commitments
+├── bin/
+│   ├── config/                  # Pre-deployment preset consistency (`config` circuit)
+│   ├── dkg/                     # C0, C2 pipeline, C3, C4
+│   ├── threshold/               # C1, C5, user_data_encryption*, C6, C7
+│   └── recursive_aggregation/   # AB combiners (c2ab/c3ab/c4ab_fold), per-step
+│                                # folds (c3_fold[_kernel], c6_fold[_kernel]),
+│                                # per-node node_fold + cross-node nodes_fold
+│                                # [_kernel], dkg_aggregator, decryption_aggregator
+└── benchmarks/                  # Timing scripts and reports
+```
+
+Binary packages map to **C0–C7** and operational phases as on the [Cryptography](./cryptography)
+page (**Phases & Circuits** section). Large statements (especially **C2**) use **inner** proofs that
+are then combined inside `recursive_aggregation/` (AB combiners → per-step folds → `node_fold` per
+party → `nodes_fold` across parties → `dkg_aggregator` / `decryption_aggregator`).
+
+## Using `circuits/lib` from another Noir project
+
+Add a path or git dependency in your `Nargo.toml` (pin a **tag or rev** that matches your prover):
+
+```toml
+[dependencies]
+enclave_lib = { git = "https://github.com/gnosisguild/enclave", tag = "v0.1.15", directory = "circuits/lib" }
+```
+
+Check `crates/zk-prover/Cargo.toml` / `versions.json` in the same release for compatible **nargo**
+and **bb** versions.
+
+## Toolchain
+
+Install Noir (or rely on CI / Docker):
+
+```bash
+curl -L https://noir-lang.org/install | bash   # nargo + bb
+nargo --version                                # match zk-prover / versions.json
+bb --version
+```
+
+**Recommended:** use the Enclave CLI so **bb** and artifacts match the prover:
+
+```bash
+enclave noir status
+enclave noir setup
+enclave noir setup --force   # reinstall
+```
+
+## Compile, format, test
+
+From the **repository root**:
+
+```bash
+pnpm tsx scripts/build-circuits.ts   # compile, VKs, release artifacts (see script for scope)
+./scripts/lint-circuits.sh           # nargo fmt --check && nargo check (lib + bin areas)
+./scripts/test-circuits.sh         # nargo test on circuits/lib
+```
+
+`lint-circuits.sh` and `test-circuits.sh` exit successfully when **nargo** is missing so
+optional-Noir CI stays green.
+
+## Solidity verifiers (example: CRISP)
+
+Projects such as CRISP compile circuits with **bb** and emit a verifier contract. Example
+entrypoint:
+
+```bash
+cd examples/CRISP
+./scripts/compile_circuits.sh
+```
+
+That flow typically: compile dependency circuits (`user_data_encryption_ct0` / `ct1` / wrapper),
+compile the app-specific and fold circuits, `bb write_vk` (e.g. `--oracle_hash keccak` on the fold
+target), `bb write_solidity_verifier`, then copy/format into the package contracts. Adapt paths for
+your own fold root and output dir.
+
+On-chain verification matches the usual pattern:
+
+```solidity
+interface ICircuitVerifier {
+  function verify(
+    bytes calldata _proof,
+    bytes32[] calldata _publicInputs
+  ) external view returns (bool);
+}
+```
+
+## Rust integration
+
+- **`e3-zk-prover`** (`crates/zk-prover`) — witness wiring, `bb prove` / `bb verify`, artifact paths
+  aligned with `enclave noir setup`.
+- **Events / API** — `CircuitName`, `ProofType`, and request payloads are defined next to the node.
+
+When you add or rename a circuit package, update root **`package.json`** / CI scripts that call
+`build-circuits.ts` or `lint-circuits.sh` so dev and deployment stay in sync with Noir sources.
