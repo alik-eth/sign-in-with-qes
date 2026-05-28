@@ -13,13 +13,6 @@ const BASE = '/dashboard';
 /** Lifecycle status of a relying party, as reviewed by an admin. */
 export type ClientStatus = 'pending' | 'approved' | 'rejected';
 
-/**
- * Verification mode (3a) — fixed at client creation, immutable thereafter.
- * `regular` issues a Sybil-resistant per-user account; `privacy` attests
- * personhood only — no account, no recognising a returning user.
- */
-export type ClientMode = 'regular' | 'privacy';
-
 /** A relying party owned by the calling operator (`GET /api/clients`). */
 export interface Client {
   client_id: string;
@@ -30,8 +23,6 @@ export interface Client {
   rejection_reason: string | null;
   /** Whether the client is confidential (has a `client_secret`). */
   confidential: boolean;
-  /** Verification mode — `regular` or `privacy`. */
-  mode: ClientMode;
   /**
    * Proof-of-Adulthood gate (3b) — when `true`, the client only accepts
    * proofs that additionally attest the user is at least 18 years old.
@@ -48,8 +39,6 @@ export interface PendingClient {
   logo_uri: string | null;
   operator_email: string;
   status: 'pending';
-  /** Verification mode — `regular` or `privacy` — reviewed with the client. */
-  mode: ClientMode;
   /** Proof-of-Adulthood gate (3b) — reviewed with the client. */
   require_adulthood: boolean;
 }
@@ -65,8 +54,6 @@ export interface CreateClientInput {
   client_name: string;
   redirect_uris: string[];
   confidential: boolean;
-  /** Verification mode — set once here, immutable after creation. */
-  mode: ClientMode;
   /**
    * Proof-of-Adulthood gate (3b) — when `true`, the client requires an
    * `age_over_18` attestation alongside the QES proof. Set once here,
