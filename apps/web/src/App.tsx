@@ -25,6 +25,10 @@ const PHASE: Partial<Record<FlowStatus, { title: string; note: string }>> = {
     title: 'Submitting your proof',
     note: 'Sending the proof and its public outputs to the identity provider — never your signature.',
   },
+  committee: {
+    title: 'Verifying with the privacy committee',
+    note: 'This step takes roughly 2–3 seconds.',
+  },
 };
 
 const STEPS = ['Prepare & sign', 'Prove in browser', 'Complete sign-in'] as const;
@@ -39,6 +43,7 @@ function stepIndex(status: FlowStatus): number {
     case 'proving':
       return 1;
     case 'submitting':
+    case 'committee':
     case 'consent':
     case 'redirecting':
       return 2;
@@ -97,11 +102,9 @@ function Stepper({ status }: { status: FlowStatus }) {
 
 function StartPanel({
   clientName,
-  mode,
   onBegin,
 }: {
   clientName: string;
-  mode: OidcContext['mode'];
   onBegin: () => void;
 }) {
   return (
@@ -109,20 +112,9 @@ function StartPanel({
       <p className="lead">
         <strong>{clientName}</strong> uses Sign in with QES. Authenticate with
         your <strong>qualified electronic signature</strong>: we prepare a short
-        document for you to sign in your national eID / QES application, and your
-        browser builds a zero-knowledge proof locally.{' '}
-        {mode === 'privacy' ? (
-          <>
-            {clientName} learns only that you are a real person holding a valid
-            signature — no identifier, no account, nothing that links your
-            visits.
-          </>
-        ) : (
-          <>
-            {clientName} receives only a pseudonymous identifier — never your
-            identity.
-          </>
-        )}
+        document for you to sign in your national eID / QES application, and
+        your browser builds a zero-knowledge proof locally. {clientName} receives
+        only a pseudonymous identifier — never your identity.
       </p>
       <button className="btn" onClick={onBegin}>
         Begin sign-in
@@ -208,6 +200,11 @@ function ProgressPanel({
   status: FlowStatus;
   elapsedMs: number;
 }) {
+  // The committee round-trip is the dominant user-visible latency (2-3 s
+  // p50) and gets its own panel so the explanatory copy can be longer.
+  if (status === 'committee') {
+    return <CommitteeProgressPanel elapsedMs={elapsedMs} />;
+  }
   const phase = PHASE[status];
   const timed =
     status === 'loading-wasm' ||
@@ -223,6 +220,34 @@ function ProgressPanel({
           <span className="mono">{fmtSecs(elapsedMs)}</span> elapsed
         </p>
       )}
+    </div>
+  );
+}
+
+/**
+ * v2 — the FHE-committee round-trip step. The privacy committee
+ * threshold-decrypts the encrypted `tax_id_commitment`, runs the FHE
+ * uniqueness check, and threshold-re-blinds the per-RP `pairwise_sub`.
+ * Latency is ~2-3 s p50 on the POC topology, the longest user-visible
+ * step in the v2 flow. Explicit messaging here avoids the user assuming
+ * a stuck spinner.
+ */
+function CommitteeProgressPanel({ elapsedMs }: { elapsedMs: number }) {
+  return (
+    <div className="progress committee-progress">
+      <div className="spinner committee-spinner" aria-hidden="true" />
+      <h2 className="progress-title">Verifying with the privacy committee</h2>
+      <p className="progress-note">
+        This takes roughly <strong>2–3 seconds</strong>.
+      </p>
+      <p className="committee-progress-sub">
+        Your identity check runs across multiple independent servers, in
+        threshold fully-homomorphic encryption — so no single party (including
+        this identity provider) ever sees your QES details.
+      </p>
+      <p className="progress-elapsed">
+        <span className="mono">{fmtSecs(elapsedMs)}</span> elapsed
+      </p>
     </div>
   );
 }
@@ -349,7 +374,6 @@ function SignInApp({ ctx }: { ctx: OidcContext }) {
       {prover.status === 'idle' && (
         <StartPanel
           clientName={ctx.client_name}
-          mode={ctx.mode}
           onBegin={() => void prover.begin()}
         />
       )}

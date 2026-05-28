@@ -11,9 +11,14 @@
  * This module reads and validates that island. With no island the page was
  * not reached through `/authorize` (e.g. opened directly) — the app then shows
  * an explainer instead of a broken sign-in.
+ *
+ * v2 additions: the island carries `client_context` (32 raw bytes, hex —
+ * `SHA-256("siwq-client-v1" || client_id)`, anti-grinding gate) and
+ * `committee_pubkey` (the FHE committee's threshold public key, hex). Both
+ * are threaded into the v17 prover. v2 removals: the 3a `mode` field and
+ * the 3b `require_adulthood` / `reference_date` fields (those code paths
+ * are deleted in v2).
  */
-
-import type { VerificationMode } from './types';
 
 /** The authorization context the `/authorize` page was served with. */
 export interface OidcContext {
@@ -36,29 +41,27 @@ export interface OidcContext {
   /** Endpoint to `POST` the QES proof. */
   submit_url: string;
   /**
-   * The relying party's verification mode (3a) — `regular` (v16 circuit) or
-   * `privacy` (schema-17 circuit). Drives which prover `apps/web` runs.
-   * Absent / unrecognised → `regular` (a pre-3a IdP, or the fallback page).
+   * v2 — 32 raw bytes (lowercase hex, 64 chars). The IdP-pinned anti-grinding
+   * binding `SHA-256("siwq-client-v1" || client_id)`. Threaded into the v17
+   * prover; the IdP re-derives it at `/authorize/verify` and rejects a proof
+   * whose bound context does not match the live `client_id`.
    */
-  mode: VerificationMode;
+  client_context: string;
   /**
-   * 3b — the relying party's Proof-of-Adulthood gate. When `true`, the app
-   * runs `p7s_inspect` first (country / UNZR fail-fast pre-check) and then
-   * picks the adult prover variant. Absent / non-boolean → `false`.
+   * v2 — the FHE committee's threshold public key (BFV), as lowercase hex.
+   * Used by the prover to encrypt the `tax_id_commitment` slot of the public
+   * blob so only the committee — under threshold-decryption — can read it.
+   * Carried alongside `client_context` and pinned for the duration of one
+   * `/authorize` page load.
    */
-  require_adulthood: boolean;
-  /**
-   * 3b — the IdP-pinned `reference_date` (`YYYYMMDD` integer) for an
-   * adulthood client; `null` for a non-adulthood client. **Informational
-   * only** — the value the adult prover actually binds is the one returned
-   * by `POST /auth/challenge` (which writes the same row the verifier later
-   * pins against), per api-builder's #70 contract.
-   */
-  reference_date: number | null;
+  committee_pubkey: string;
 }
 
 /** Id of the JSON island the `/authorize` page embeds. */
 const ISLAND_ID = 'siwq-oidc-context';
+
+/** Lowercase hex regex — even length, hex digits only. */
+const HEX_RE = /^[0-9a-f]+$/i;
 
 /**
  * Read and validate the `#siwq-oidc-context` island. Returns `null` when the
@@ -76,7 +79,13 @@ export function readOidcContext(): OidcContext | null {
       typeof c.redirect_uri === 'string' &&
       typeof c.code_challenge === 'string' &&
       typeof c.challenge_url === 'string' &&
-      typeof c.submit_url === 'string'
+      typeof c.submit_url === 'string' &&
+      typeof c.client_context === 'string' &&
+      c.client_context.length === 64 &&
+      HEX_RE.test(c.client_context) &&
+      typeof c.committee_pubkey === 'string' &&
+      c.committee_pubkey.length > 0 &&
+      HEX_RE.test(c.committee_pubkey)
     ) {
       return {
         client_id: c.client_id,
@@ -91,18 +100,24 @@ export function readOidcContext(): OidcContext | null {
             : 'S256',
         challenge_url: c.challenge_url,
         submit_url: c.submit_url,
-        // Unrecognised / absent → `regular` (a pre-3a IdP serves no `mode`).
-        mode: c.mode === 'privacy' ? 'privacy' : 'regular',
-        // 3b — absent / non-boolean → `false` (a pre-3b IdP serves no field).
-        require_adulthood: c.require_adulthood === true,
-        // 3b — `YYYYMMDD` integer when adulthood, `null` otherwise. The
-        // server serializes `Option<u32>` as JSON number or `null`.
-        reference_date:
-          typeof c.reference_date === 'number' ? c.reference_date : null,
+        client_context: c.client_context.toLowerCase(),
+        committee_pubkey: c.committee_pubkey.toLowerCase(),
       };
     }
   } catch {
     /* malformed island — fall through to null */
   }
   return null;
+}
+
+/** Decode a lowercase hex string to raw bytes. Throws on malformed input. */
+export function hexToBytes(hex: string): Uint8Array {
+  if (hex.length % 2 !== 0 || !HEX_RE.test(hex)) {
+    throw new Error(`hexToBytes: malformed hex (length=${hex.length})`);
+  }
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
 }

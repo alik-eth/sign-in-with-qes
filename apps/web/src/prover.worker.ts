@@ -6,31 +6,43 @@
  * + public blob back. Seeded from `crates/longfellow/wasm-harness/worker.js`
  * (eager `init()`, zero-copy buffer transfer).
  *
- * Mode-branched (3a): `regular` calls `p7s_prove` (v16 circuit, schema 16,
- * carries `enroll_nullifier`); `privacy` calls `p7s_prove_privacy` (schema-17
- * circuit, personhood only, no nullifier).
- *
- * Adulthood-branched (3b): when `requireAdulthood` is set, the `prove`
- * request takes a third argument — the IdP-pinned `reference_date`
- * (`YYYYMMDD` integer) — and the worker calls `p7s_prove_adult` (v18) or
- * `p7s_prove_privacy_adult` (v19) instead, binding the date as a public
- * input to the in-circuit `dob_int + 180000 <= reference_date` test.
- *
- * The worker also serves an `inspect` request (3b fail-fast pre-check) —
- * a `p7s_inspect` call with no proving — so the main thread can block a
- * sign-in on country / UNZR mismatch before the heavy prove runs. The
- * inspect and the prove share the same worker instance: wasm only inits
- * once.
+ * v2 — single v17 prove call. The 5a-era 4-way `(mode, requireAdulthood)`
+ * switch is gone; there is one circuit. `p7s_prove` takes the `.p7s`, the
+ * challenge bytes, the IdP-pinned `client_context` (32 bytes, anti-grinding
+ * binding), and the FHE committee's public key (used by the prover to
+ * encrypt the `tax_id_commitment` slot of the 165 B public blob). The blob
+ * is opaque to the client and posted base64 to `/authorize/verify`.
  */
 import init, {
-  p7s_inspect,
-  p7s_prove,
-  p7s_prove_adult,
-  p7s_prove_privacy,
-  p7s_prove_privacy_adult,
+  p7s_prove as p7s_prove_raw,
   wasm_memory_bytes,
 } from '@siwq/prover';
 import type { ProverRequest, ProverResponse } from './types';
+
+/**
+ * v17 wasm-bindgen surface — pending the `@siwq/prover` rebuild owned by the
+ * `circuits` Task 4 stream (the regenerated `longfellow.d.ts` will carry this
+ * signature natively). Until the rebuild lands the runtime export still
+ * matches v16 (`p7s_prove(p7s_bytes, challenge)`), so this typed bridge is
+ * intentionally narrower than the runtime contract.
+ *
+ * TODO(circuits-task-4): drop this cast once `@siwq/prover` ships the v17
+ * `p7s_prove(p7s_bytes, challenge, client_context, committee_pubkey)`
+ * signature directly.
+ */
+interface V17ProveResult {
+  proof: Uint8Array;
+  public_blob: Uint8Array;
+  nonce: Uint8Array;
+  free(): void;
+}
+type V17ProveFn = (
+  p7s_bytes: Uint8Array,
+  challenge: Uint8Array,
+  client_context: Uint8Array,
+  committee_pubkey: Uint8Array,
+) => V17ProveResult;
+const p7s_prove = p7s_prove_raw as unknown as V17ProveFn;
 
 // `self` in a dedicated worker is structurally a `Worker` (postMessage with a
 // transfer list, `onmessage`); typing it as such avoids pulling in the
@@ -53,19 +65,8 @@ ctx.onmessage = async (e: MessageEvent<ProverRequest>) => {
   const req = e.data;
 
   try {
-    // Both message types need wasm — block once, reused across messages.
+    // Block once on wasm instantiation.
     await ready;
-
-    if (req?.type === 'inspect') {
-      // 3b fail-fast — parse-only, no proving. Returns the holder cert's
-      // country code + whether it carries a UA UNZR attribute so the main
-      // thread can block adulthood sign-ins from unsupported certs.
-      const r = p7s_inspect(req.p7sBytes);
-      const inspectResult = { country: r.country, hasUnzr: r.has_unzr };
-      r.free();
-      post({ type: 'inspect-result', ...inspectResult });
-      return;
-    }
 
     if (req?.type !== 'prove') return;
 
@@ -81,71 +82,22 @@ ctx.onmessage = async (e: MessageEvent<ProverRequest>) => {
     // credential; the prover takes no client secret.
     const challengeBytes = new TextEncoder().encode(req.context);
 
-    // 4-way prove branch on `(mode, requireAdulthood)`:
-    //   regular, no adulthood  → p7s_prove                  (v16, 165 B blob)
-    //   privacy, no adulthood  → p7s_prove_privacy          (v17, 133 B blob)
-    //   regular + adulthood    → p7s_prove_adult            (v18, 169 B blob)
-    //   privacy + adulthood    → p7s_prove_privacy_adult    (v19, 137 B blob)
-    // The `.p7s` parsing and binding-JSON witness are identical across all
-    // four; adult variants additionally bind `referenceDate` as a public
-    // input. wasm-bindgen getters return owned `Uint8Array`s; `free()`
-    // releases the result.
-    let proof: Uint8Array;
-    let publicBlob: Uint8Array;
-    let nonce: string;
-    let enrollNullifier: string | null;
+    // Single v17 prove. wasm-bindgen getters return owned `Uint8Array`s;
+    // `free()` releases the result. The blob's `tax_id_commitment` slot is
+    // FHE-encrypted under `committeePubkey` inside the prover.
+    const r = p7s_prove(
+      req.p7sBytes,
+      challengeBytes,
+      req.clientContext,
+      req.committeePubkey,
+    );
+    const proof = r.proof;
+    const publicBlob = r.public_blob;
+    const nonce = toHex(r.nonce);
+    r.free();
 
-    if (req.requireAdulthood) {
-      if (req.referenceDate === null) {
-        throw new Error(
-          'prover.worker: requireAdulthood set but referenceDate is null',
-        );
-      }
-      if (req.mode === 'privacy') {
-        const r = p7s_prove_privacy_adult(
-          req.p7sBytes,
-          challengeBytes,
-          req.referenceDate,
-        );
-        proof = r.proof;
-        publicBlob = r.public_blob;
-        nonce = toHex(r.nonce);
-        enrollNullifier = null; // v19 privacy+adult emits no nullifier
-        r.free();
-      } else {
-        const r = p7s_prove_adult(
-          req.p7sBytes,
-          challengeBytes,
-          req.referenceDate,
-        );
-        proof = r.proof;
-        publicBlob = r.public_blob;
-        nonce = toHex(r.nonce);
-        enrollNullifier = toHex(r.enroll_nullifier);
-        r.free();
-      }
-    } else if (req.mode === 'privacy') {
-      const r = p7s_prove_privacy(req.p7sBytes, challengeBytes);
-      proof = r.proof;
-      publicBlob = r.public_blob;
-      nonce = toHex(r.nonce);
-      enrollNullifier = null; // v17 privacy emits no nullifier
-      r.free();
-    } else {
-      const r = p7s_prove(req.p7sBytes, challengeBytes);
-      proof = r.proof;
-      publicBlob = r.public_blob;
-      nonce = toHex(r.nonce);
-      enrollNullifier = toHex(r.enroll_nullifier);
-      r.free();
-    }
-
-    // Diagnostic: the public blob is `schema_version:u32-LE ‖ …`. Regular
-    // (v16) emits 165 B / schema 16; privacy emits 133 B / schema 17;
-    // regular+adult emits 169 B / schema 18; privacy+adult emits 137 B /
-    // schema 19. A schema the server does not expect for the client's
-    // `(mode, require_adulthood)` is rejected — logging it here makes a
-    // skew obvious before the round trip.
+    // Diagnostic: v17 public blob is `schema:u32-LE ‖ context_hash ‖ nonce ‖
+    // issuer_pk ‖ tax_id_commitment` = 165 B / schema 17.
     const blobSchema =
       publicBlob.length >= 4
         ? new DataView(publicBlob.buffer, publicBlob.byteOffset, 4).getUint32(
@@ -154,8 +106,7 @@ ctx.onmessage = async (e: MessageEvent<ProverRequest>) => {
           )
         : -1;
     console.info(
-      `[prover.worker] mode=${req.mode}; adulthood=${req.requireAdulthood}; ` +
-        `public_blob: ${publicBlob.length} B; schema=${blobSchema}`,
+      `[prover.worker] v17 public_blob: ${publicBlob.length} B; schema=${blobSchema}`,
     );
     const fixture = false;
 
@@ -171,7 +122,6 @@ ctx.onmessage = async (e: MessageEvent<ProverRequest>) => {
         proof,
         publicBlob,
         nonce,
-        enrollNullifier,
         proveMs,
         peakBytes,
         fixture,

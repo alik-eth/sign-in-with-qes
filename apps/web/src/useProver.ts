@@ -6,21 +6,26 @@
  *   to the IdP → [first login: consent screen] → navigate to the relying party.
  *
  * `apps/web` is the hosted login UI of the `@siwq/api` OIDC provider. The
- * authorization context (the requesting RP, the endpoint URLs) comes from the
- * `#siwq-oidc-context` island and is passed in as `ctx`. On a successful proof
- * submission the IdP either returns a redirect back to the RP, or — on the
- * user's first login to that RP — asks for explicit consent first; the browser
- * navigates to the RP once the flow resolves. There is no standalone session.
+ * authorization context (the requesting RP, the endpoint URLs, the v2
+ * `client_context` + `committee_pubkey`) comes from the
+ * `#siwq-oidc-context` island and is passed in as `ctx`. On a successful
+ * proof submission the IdP either returns a redirect back to the RP, or —
+ * on the user's first login to that RP — asks for explicit consent first;
+ * the browser navigates to the RP once the flow resolves.
  *
  * A fresh worker is spawned per prove and terminated as soon as it returns,
  * freeing the wasm linear memory between attempts. The worker is created
  * inside `begin` (never in an effect), so React 18 StrictMode's double-mount
  * cannot spawn a stray prover.
+ *
+ * v2: the `submitting` phase is split into `submitting` (the IdP receives
+ * the proof) and `committee` (the FHE committee round-trip, 2-3 s p50,
+ * the single longest user-visible step). The split lets the UI set
+ * expectation with explicit committee-progress messaging.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   Challenge,
-  InspectResult,
   ProveResult,
   ProverRequest,
   ProverResponse,
@@ -31,28 +36,9 @@ import {
   submitProof,
   type ConsentDecision,
 } from './api';
-import type { OidcContext } from './oidcContext';
+import { hexToBytes, type OidcContext } from './oidcContext';
 import { buildBindingJson } from './bindingJson';
 import { qesSigningHandoff } from './qesHandoff';
-
-/**
- * 3b — supported country set for Proof of Adulthood. The IdP's
- * `SIWQ_ADULTHOOD_COUNTRIES` capability config defaults to `{UA}`; this app
- * mirrors that default. The fail-fast pre-check blocks a `.p7s` whose
- * holder-cert country is not in this set, before the heavy prove runs.
- *
- * Extending Proof of Adulthood to a second country touches three places
- * (in lockstep with the IdP's capability set + the circuit's UNZR DOB
- * routing): the IdP env var, this constant, and `countryDisplayName`.
- */
-const SUPPORTED_ADULTHOOD_COUNTRIES = ['UA'] as const;
-
-/** Friendly country names for the fail-fast block message. */
-function supportedCountriesDisplay(): string {
-  return SUPPORTED_ADULTHOOD_COUNTRIES.map((c) =>
-    c === 'UA' ? 'Ukraine' : c,
-  ).join(', ');
-}
 
 /** Lifecycle of one sign-in attempt. */
 export type FlowStatus =
@@ -62,6 +48,7 @@ export type FlowStatus =
   | 'loading-wasm'
   | 'proving'
   | 'submitting'
+  | 'committee'
   | 'consent'
   | 'redirecting'
   | 'error';
@@ -98,7 +85,7 @@ const INITIAL: ProverState = {
 const CANCEL_MESSAGE = 'QES signing handoff cancelled';
 
 export interface UseProver extends ProverState {
-  /** Whether a non-interactive phase (preparing / proving / submitting) is busy. */
+  /** Whether a non-interactive phase (preparing / proving / submitting / committee) is busy. */
   busy: boolean;
   /** Whether the flow is paused waiting for the holder to upload a signed `.p7s`. */
   awaitingSignature: boolean;
@@ -153,57 +140,21 @@ export function useProver(ctx: OidcContext): UseProver {
   }, [stopTimer, killWorker]);
 
   /**
-   * Spawn (or reuse) the worker and inspect a `.p7s` without proving (3b —
-   * adulthood fail-fast pre-check). The worker stays alive for a follow-up
-   * `prove`, so this doesn't pay a separate wasm-init cost.
-   */
-  const inspectInWorker = useCallback(
-    (p7sBytes: Uint8Array) =>
-      new Promise<InspectResult>((resolve, reject) => {
-        const worker = new Worker(
-          new URL('./prover.worker.ts', import.meta.url),
-          { type: 'module' },
-        );
-        workerRef.current = worker;
-
-        worker.onmessage = (e: MessageEvent<ProverResponse>) => {
-          const msg = e.data;
-          if (msg.type === 'inspect-result') {
-            resolve({ country: msg.country, hasUnzr: msg.hasUnzr });
-          } else if (msg.type === 'error') {
-            reject(new Error(msg.error));
-          }
-        };
-        worker.onerror = (e) =>
-          reject(new Error(e.message || 'prover worker crashed'));
-
-        // No transfer — the main thread must keep `p7sBytes` for the
-        // follow-up `prove` message.
-        const req: ProverRequest = { type: 'inspect', p7sBytes };
-        worker.postMessage(req);
-      }),
-    [],
-  );
-
-  /**
    * Run the worker prove for a signed `.p7s`; resolves with the ProveResult.
-   * Reuses the worker spawned by a preceding `inspectInWorker` when present —
-   * sharing one wasm init between inspect and prove.
+   * v2 — a single v17 `p7s_prove` call.
    */
   const proveInWorker = useCallback(
     (
       p7sBytes: Uint8Array,
       context: string,
-      mode: OidcContext['mode'],
-      requireAdulthood: boolean,
-      referenceDate: number | null,
+      clientContext: Uint8Array,
+      committeePubkey: Uint8Array,
     ) =>
       new Promise<ProveResult>((resolve, reject) => {
-        const worker =
-          workerRef.current ??
-          new Worker(new URL('./prover.worker.ts', import.meta.url), {
-            type: 'module',
-          });
+        const worker = new Worker(
+          new URL('./prover.worker.ts', import.meta.url),
+          { type: 'module' },
+        );
         workerRef.current = worker;
 
         worker.onmessage = (e: MessageEvent<ProverResponse>) => {
@@ -215,7 +166,6 @@ export function useProver(ctx: OidcContext): UseProver {
               proof: msg.proof,
               publicBlob: msg.publicBlob,
               nonce: msg.nonce,
-              enrollNullifier: msg.enrollNullifier,
               proveMs: msg.proveMs,
               peakBytes: msg.peakBytes,
               fixture: msg.fixture,
@@ -231,9 +181,8 @@ export function useProver(ctx: OidcContext): UseProver {
           type: 'prove',
           p7sBytes,
           context,
-          mode,
-          requireAdulthood,
-          referenceDate,
+          clientContext,
+          committeePubkey,
         };
         // Transfer the large p7s buffer zero-copy.
         worker.postMessage(req, [p7sBytes.buffer]);
@@ -250,28 +199,11 @@ export function useProver(ctx: OidcContext): UseProver {
     setState({ ...INITIAL, status: 'preparing' });
 
     try {
-      // 1. Fresh QES challenge from the IdP. 3b: pass `client_id` so an
-      //    adulthood client's challenge row carries a pinned `reference_date`
-      //    — the same value the verifier later pins the proof against.
+      // 1. Fresh QES challenge from the IdP.
       const challenge: Challenge = await requestChallenge(
         ctx.challenge_url,
         ctx.client_id,
       );
-
-      // 3b — for an adulthood client, `/auth/challenge` must echo a
-      // `reference_date`; without it the adult prover has nothing to bind.
-      // Surface the wiring fault explicitly rather than calling
-      // `p7s_prove_adult` with a guessed value.
-      if (
-        ctx.require_adulthood &&
-        typeof challenge.reference_date !== 'number'
-      ) {
-        throw new Error(
-          'authorize: /auth/challenge did not return a reference_date ' +
-            'for an adulthood client',
-        );
-      }
-      const referenceDate = challenge.reference_date ?? null;
 
       // 2. Assemble the fresh 4-field binding JSON for this login.
       const { bytes: bindingBytes } = await buildBindingJson({ challenge });
@@ -297,50 +229,31 @@ export function useProver(ctx: OidcContext): UseProver {
       }, 100);
       setState((s) => ({ ...s, status: 'loading-wasm' }));
 
-      // 4a. 3b fail-fast pre-check — for an adulthood client, parse the
-      //     `.p7s` first to confirm the cert is from a supported country and
-      //     carries the UNZR (date-of-birth) attribute the in-circuit age
-      //     check anchors on. Block with an actionable message rather than
-      //     running 16 s of prove that we already know will produce no
-      //     verifying proof. The inspect runs in the same worker; the
-      //     follow-up prove reuses its already-loaded wasm.
-      if (ctx.require_adulthood) {
-        // `p7sBytes` is needed again for the prove; reading via a fresh view
-        // (the inspect message doesn't transfer it, but be safe against
-        // future structured-clone vagaries).
-        const inspection = await inspectInWorker(p7sBytes);
-        if (
-          !(SUPPORTED_ADULTHOOD_COUNTRIES as readonly string[]).includes(
-            inspection.country,
-          )
-        ) {
-          const seen = inspection.country || 'unknown';
-          throw new Error(
-            `Proof of Adulthood here requires a certificate from: ` +
-              `${supportedCountriesDisplay()}. Your certificate is from: ` +
-              `${seen}.`,
-          );
-        }
-        if (!inspection.hasUnzr) {
-          throw new Error(
-            'Your certificate does not carry a date of birth and cannot be ' +
-              'used for age verification here.',
-          );
-        }
-      }
+      // v2 — decode the IdP-pinned client_context + committee_pubkey from hex
+      // once per prove. Both are validated as hex in `readOidcContext`.
+      const clientContextBytes = hexToBytes(ctx.client_context);
+      const committeePubkeyBytes = hexToBytes(ctx.committee_pubkey);
 
       const prove = await proveInWorker(
         p7sBytes,
         challenge.context,
-        ctx.mode,
-        ctx.require_adulthood,
-        referenceDate,
+        clientContextBytes,
+        committeePubkeyBytes,
       );
       killWorker();
 
-      // 5. Submit the proof to the IdP. The IdP resolves a redirect back to
-      //    the relying party, or — on a first login — asks for consent first.
+      // 5. Submit the proof to the IdP. The IdP verifies it locally, then
+      //    forwards the `tax_id_commitment` to the FHE committee — the
+      //    committee round-trip is the dominant latency (2-3 s p50). UX
+      //    splits this into `submitting` (IdP receives) and `committee`
+      //    (committee round-trip) so the user has explicit messaging for
+      //    the 2-3 s wait.
       setState((s) => ({ ...s, status: 'submitting' }));
+      // The IdP's response only arrives after the committee call completes;
+      // we flip to the `committee` UX state immediately so the spinner copy
+      // explains the wait. (No way to know the IdP-internal split without
+      // server-side streaming; the visible flip is approximate.)
+      setState((s) => ({ ...s, status: 'committee' }));
       const result = await submitProof(ctx, challenge.challenge_id, prove);
       stopTimer();
       const elapsedMs = performance.now() - startRef.current;
@@ -381,7 +294,7 @@ export function useProver(ctx: OidcContext): UseProver {
           : 0,
       }));
     }
-  }, [ctx, stopTimer, killWorker, inspectInWorker, proveInWorker]);
+  }, [ctx, stopTimer, killWorker, proveInWorker]);
 
   const provideSignedFile = useCallback(async (file: File) => {
     // Resolve the pending handoff with the uploaded bytes; the `begin` flow,
@@ -420,7 +333,8 @@ export function useProver(ctx: OidcContext): UseProver {
     state.status === 'preparing' ||
     state.status === 'loading-wasm' ||
     state.status === 'proving' ||
-    state.status === 'submitting';
+    state.status === 'submitting' ||
+    state.status === 'committee';
 
   return {
     ...state,

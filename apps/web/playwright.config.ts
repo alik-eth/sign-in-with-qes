@@ -3,15 +3,16 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /**
- * Task #45 — 2a browser e2e: the full OIDC `/authorize` flow driven through a
- * real browser, against the IdP-served `apps/web` bundle.
+ * v2 browser e2e: the full OIDC `/authorize` flow driven through a real
+ * browser, against the IdP-served `apps/web` bundle.
  *
  * Self-contained: the `webServer` block builds `apps/web`, then starts
  * `@siwq/api` — which serves that built bundle at `GET /authorize`
  * (`SIWQ_WEB_DIST`) — against a wiped dedicated DB. There is no separate web
- * server: in 2a the IdP *is* the web host. The test drives a real browser
- * through `/authorize` → island → v16 prove → `/authorize/verify` → the
- * `window.location.assign` redirect back to the relying party.
+ * server: the IdP *is* the web host. The test drives a real browser through
+ * `/authorize` → island → v17 prove → `/authorize/verify` (which forwards the
+ * `tax_id_commitment` to the FHE committee) → the `window.location.assign`
+ * redirect back to the relying party.
  *
  * Run: `pnpm --filter @siwq/web test:e2e` — see `e2e/README.md`.
  */
@@ -39,7 +40,7 @@ const API_SIGNING_KEY = '/tmp/siwq-oidc-e2e-signing.pem';
  */
 const API_OIDC_PEPPER = 'KioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKio=';
 
-/* ── SIWQ_DEV fixture binding (unchanged across v14 → v16) ─────────────────── */
+/* ── SIWQ_DEV fixture binding (unchanged across v14 → v17) ─────────────────── */
 // `/auth/challenge` issues the fixture's embedded nonce/context so the
 // pre-signed `.p7s` clears the `/auth/verify` freshness check.
 const SIWQ_DEV_NONCE =
@@ -64,11 +65,11 @@ export default defineConfig({
   projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
   webServer: [
     {
-      // Rebuild the @siwq/prover wasm package (3a: it must carry the privacy
-      // export `p7s_prove_privacy`; `pkg/` is gitignored, so a checkout may
-      // have a stale build), build apps/web against it, wipe the DB, mint a
-      // fresh ES256 signing key, then start siwq-api serving that bundle.
-      // `--release`: cold start decodes the circuit before the port opens.
+      // Rebuild the @siwq/prover wasm package (`pkg/` is gitignored, so a
+      // checkout may have a stale build), build apps/web against it, wipe the
+      // DB, mint a fresh ES256 signing key, then start siwq-api serving that
+      // bundle. `--release`: cold start decodes the circuit before the port
+      // opens. v2 ships a single v17 prover — no privacy/adult exports.
       command: `pnpm --filter @siwq/prover build && pnpm --filter @siwq/web build && rm -f ${API_DB_FILE} ${API_DB_FILE}-shm ${API_DB_FILE}-wal ${API_DB_FILE}-journal && openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out ${API_SIGNING_KEY} && cargo run -p siwq-api --release`,
       url: `${API_URL}/healthz`,
       env: {

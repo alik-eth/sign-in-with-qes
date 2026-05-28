@@ -1,22 +1,17 @@
 /**
  * Shared types for the Sign in with QES prove → POST flow.
  *
- * Aligned to the finalized `@siwq/api` contract and prover-dev's export
- * `p7s_prove(p7s_bytes, challenge)`, whose result exposes
- * `proof() / public_blob() / nonce() / enroll_nullifier()`.
+ * Aligned to the v17 `@siwq/prover` contract: `p7s_prove(p7s_bytes, challenge,
+ * client_context, committee_pubkey)`. The v17 circuit emits a single 165 B
+ * public blob whose 32-byte `tax_id_commitment` slot is what the IdP forwards
+ * to the FHE committee. The server verifies the raw `public_blob` — the
+ * client posts that opaque blob, never a structured object.
  *
- * The server verifies the raw `public_blob` — the client posts that opaque
- * blob, never a structured object. `nonce` / `enrollNullifier` are carried
- * only for UI display. (v16 removed `holder_seed` — the QES is the sole
- * credential; the prover takes no client-side secret.)
+ * v2 collapses the 5a-era 4-way `(mode, requireAdulthood)` switch — there is
+ * one circuit, one prove call. `enroll_nullifier` is gone: the per-RP
+ * pairwise_sub is derived by the FHE committee from the `tax_id_commitment`,
+ * not by the IdP from a peppered nullifier.
  */
-
-/**
- * Per-client verification mode (3a) — selects which prover circuit runs.
- * `regular` is the v16 circuit (schema 16, `enroll_nullifier` + account);
- * `privacy` is the schema-17 circuit (personhood only, no nullifier).
- */
-export type VerificationMode = 'regular' | 'privacy';
 
 /** A fresh authentication challenge from `POST /auth/challenge`. */
 export interface Challenge {
@@ -36,14 +31,6 @@ export interface Challenge {
   context: string;
   /** Challenge expiry, unix seconds. */
   expires_at: number;
-  /**
-   * 3b — the IdP-pinned `reference_date` (`YYYYMMDD` integer) for an
-   * adulthood client; absent for a non-adulthood client. The browser passes
-   * this verbatim as the third argument to `p7s_prove_adult` /
-   * `p7s_prove_privacy_adult`; the verifier later pins the proof's blob
-   * `reference_date` against this same value (the challenge-row stash).
-   */
-  reference_date?: number;
 }
 
 /** A successful client-side prove — the worker's output. */
@@ -53,23 +40,19 @@ export interface ProveResult {
   /**
    * Raw public blob the server verifies the proof against. Posted to the
    * API as base64. Opaque to the client — never replace with a structured
-   * object.
+   * object. v17 layout is 165 B: 4 schema | 32 context_hash | 32 nonce |
+   * 65 issuer_pk | 32 tax_id_commitment.
    */
   publicBlob: Uint8Array;
   /** 32-byte freshness nonce, hex — UI display only. */
   nonce: string;
-  /**
-   * Person-level pseudonym, hex — UI display only. `null` in privacy mode:
-   * the schema-17 privacy circuit emits no `enroll_nullifier`.
-   */
-  enrollNullifier: string | null;
   /** Wall-clock prove duration (ms). */
   proveMs: number;
   /** Peak wasm linear memory observed for the run (bytes). */
   peakBytes: number;
   /**
-   * True while the worker is backed by the embedded fixture export rather
-   * than a real `p7s_prove` (Task #1). Lets the UI flag placeholders.
+   * True while the worker is backed by an embedded fixture export rather
+   * than a real `p7s_prove`. Lets the UI flag placeholders.
    */
   fixture: boolean;
 }
@@ -78,71 +61,34 @@ export interface ProveResult {
 export type ProverPhase = 'loading-wasm' | 'proving';
 
 /**
- * Lightweight pre-prove inspection of a `.p7s` (3b — Plan Task 7). The
- * worker calls `p7s_inspect` and returns the holder cert's country code +
- * whether the cert carries the UA UNZR attribute. Used by `useProver`'s
- * adulthood fail-fast pre-check, before kicking off the heavy prove.
+ * Main thread → worker. A `prove` request runs the v17 `p7s_prove`. v2 drops
+ * the 3a `inspect` pre-check (no adulthood; nothing to fail-fast on).
  */
-export interface InspectResult {
+export type ProverRequest = {
+  type: 'prove';
+  /** Raw bytes of the user's QES-signed `.p7s` — the `p7s_bytes` argument. */
+  p7sBytes: Uint8Array;
   /**
-   * 2-char ISO-3166 country code from the cert's ETSI natural-person
-   * `serialNumber` prefix (e.g. `"UA"`). Empty if the cert's serialNumber
-   * lacks the expected `[A-Z]{5}-` shape.
+   * Verifier context string — its UTF-8 bytes are the `challenge` (2nd)
+   * argument to `p7s_prove`.
    */
-  country: string;
+  context: string;
   /**
-   * `true` iff the holder cert carries the UA UNZR attribute (the date
-   * of birth source for the in-circuit age check).
+   * 32 raw bytes — the per-RP client_context the IdP pinned in the `/authorize`
+   * island. Bound into the v17 proof's `context_hash` mechanism so a proof
+   * for RP A cannot be replayed at RP B (anti-grinding).
    */
-  hasUnzr: boolean;
-}
-
-/**
- * Main thread → worker. An `inspect` request (3b adulthood pre-check) runs
- * `p7s_inspect` and returns without proving; a `prove` request runs the
- * heavy v16 / v17 / v18 / v19 prove selected by `(mode, requireAdulthood)`.
- * Both messages may be sent to the same worker — the worker keeps wasm
- * loaded between them so the inspect doesn't pay a separate init cost.
- */
-export type ProverRequest =
-  | {
-      type: 'inspect';
-      /** Raw bytes of the user's QES-signed `.p7s` — `p7s_inspect` input. */
-      p7sBytes: Uint8Array;
-    }
-  | {
-      type: 'prove';
-      /** Raw bytes of the user's QES-signed `.p7s` — the `p7s_bytes` argument. */
-      p7sBytes: Uint8Array;
-      /**
-       * Verifier context string — its UTF-8 bytes are the `challenge` (2nd)
-       * argument to `p7s_prove` / `p7s_prove_privacy` / `p7s_prove_adult` /
-       * `p7s_prove_privacy_adult`.
-       */
-      context: string;
-      /**
-       * Verification mode — selects `p7s_prove` (v16) vs `p7s_prove_privacy`
-       * (v17) when `requireAdulthood` is false; selects `p7s_prove_adult`
-       * (v18) vs `p7s_prove_privacy_adult` (v19) when it is true.
-       */
-      mode: VerificationMode;
-      /**
-       * 3b — when `true`, run the adult prover variant; the worker selects
-       * `p7s_prove_adult` (`mode === 'regular'`) or `p7s_prove_privacy_adult`
-       * (`mode === 'privacy'`), pinning `referenceDate` into the proof.
-       */
-      requireAdulthood: boolean;
-      /**
-       * 3b — the IdP-pinned `YYYYMMDD` integer (from `/auth/challenge`) the
-       * adult prover binds as a public input. Must be set whenever
-       * `requireAdulthood` is `true`; ignored otherwise.
-       */
-      referenceDate: number | null;
-    };
+  clientContext: Uint8Array;
+  /**
+   * The FHE committee's public key (BFV / threshold), as raw bytes. The
+   * prover uses it to encrypt the `tax_id_commitment` slot of the public
+   * blob so only the committee — under threshold-decryption — can read it.
+   */
+  committeePubkey: Uint8Array;
+};
 
 /** Worker → main thread. */
 export type ProverResponse =
   | { type: 'progress'; phase: ProverPhase }
-  | ({ type: 'inspect-result' } & InspectResult)
   | ({ type: 'result' } & ProveResult)
   | { type: 'error'; error: string };

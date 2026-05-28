@@ -369,6 +369,25 @@ body {
   color: var(--faint);
 }
 
+/* ── v2 — privacy-committee progress (2-3 s round-trip) ─────────────────── */
+
+.committee-progress {
+  /* Inherits .progress layout; layered styles for the longer-form copy. */
+}
+
+.committee-spinner {
+  /* Distinct accent so users can pick the committee step out of the flow. */
+  border-top-color: var(--ok);
+}
+
+.committee-progress-sub {
+  margin: 0 0 0.9rem;
+  max-width: 30rem;
+  font-size: 0.82rem;
+  line-height: 1.5;
+  color: var(--faint);
+}
+
 /* ── outcome (done / error) ─────────────────────────────────────────────── */
 
 .outcome {
