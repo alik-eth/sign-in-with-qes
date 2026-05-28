@@ -4,17 +4,19 @@
 //! handler touches raw byte offsets or the magic total length directly —
 //! if you find yourself writing an offset anywhere else, it belongs here.
 //!
-//! ## Layout (v17, 165 bytes)
+//! ## Layout (v17, 362_691 bytes = 165 B header + 362_526 B ciphertext tail)
 //!
 //! `4 schema | 32 context_hash | 32 nonce | 65 issuer_pk |
-//!  32 tax_id_commitment`
+//!  32 tax_id_ct_digest | 362_526 tax_id_ciphertext`
 //!
-//! v2 repurposes the 32-byte trailing slot that 5a allocated for
-//! `enroll_nullifier`: it now carries the `tax_id_commitment` the FHE
-//! ciphernode committee decrypts under threshold-BFV against its
-//! enrollment registry. The 5a per-RP nullifier is gone — per-RP isolation
-//! lives entirely in the committee's threshold re-blinding step. Total
-//! byte length is unchanged from v16/5a; only the field semantics moved.
+//! v2 (CRISP-canonical) repurposes the 32-byte slot that 5a allocated
+//! for `enroll_nullifier`: it now carries `tax_id_ct_digest =
+//! SHA-256(tax_id_ciphertext)`, a commitment proven in-circuit. The
+//! 362,526-byte BFV `tax_id_ciphertext` tail — produced browser-side
+//! under the ciphernode committee's public key — rides after the
+//! 165 B header and is forwarded opaquely to the committee. The IdP
+//! never sees the plaintext `H(tax_id)`; only the ciphertext, only as
+//! relay bytes bound by the digest.
 //!
 //! The actual byte parsing is delegated to
 //! [`longfellow::p7s_zk::parse_public_blob`], so this module never
@@ -30,8 +32,8 @@ use crate::error::ApiError;
 pub const CONTEXT_HASH_LEN: usize = 32;
 /// Length of the freshness `nonce` field, in bytes.
 pub const NONCE_LEN: usize = 32;
-/// Length of the `tax_id_commitment` field, in bytes.
-pub const TAX_ID_COMMITMENT_LEN: usize = 32;
+/// Length of the `tax_id_ct_digest` field, in bytes.
+pub const TAX_ID_CT_DIGEST_LEN: usize = 32;
 /// Length of the `issuer_pk` field (SEC1-uncompressed P-256), in bytes.
 pub const ISSUER_PK_LEN: usize = 65;
 
@@ -46,15 +48,22 @@ pub struct PublicInputs {
     pub context_hash: [u8; CONTEXT_HASH_LEN],
     /// Server-issued freshness nonce, bound into the signed payload.
     pub nonce: [u8; NONCE_LEN],
-    /// 32-byte v17 commitment to `H(tax_id)`. The FHE ciphernode committee
-    /// decrypts this under threshold-BFV against its enrollment registry to
-    /// mint or look up the `account_id`. The IdP never sees it as a
-    /// plaintext tax_id — only as a commitment.
-    pub tax_id_commitment: [u8; TAX_ID_COMMITMENT_LEN],
+    /// 32-byte in-circuit commitment to the BFV `tax_id_ciphertext`
+    /// tail: `tax_id_ct_digest = SHA-256(tax_id_ciphertext)`. The
+    /// Longfellow proof binds this slot via the public-input region;
+    /// the IdP separately re-checks the binding against the appended
+    /// tail (via [`longfellow::p7s_zk::parser::verify_ciphertext_digest`])
+    /// before forwarding the ciphertext to the FHE committee.
+    pub tax_id_ct_digest: [u8; TAX_ID_CT_DIGEST_LEN],
     /// Issuer/root public key the signer cert's chain verifies under
     /// (SEC1-uncompressed P-256). A circuit public output — the server
     /// validates it against its QTSP trusted list off-circuit.
     pub issuer_pk: [u8; ISSUER_PK_LEN],
+    /// v17 out-of-circuit BFV ciphertext tail (362_526 B) — the
+    /// browser-encrypted `H(tax_id)` under the ciphernode committee's
+    /// public key. Bound to the proof by `tax_id_ct_digest`; opaque to
+    /// the IdP, forwarded verbatim to the committee.
+    pub tax_id_ciphertext: Vec<u8>,
 }
 
 /// Parse a serialized v17 p7s public blob into [`PublicInputs`].
@@ -68,7 +77,8 @@ pub fn parse(public_blob: &[u8]) -> Result<PublicInputs, ApiError> {
     Ok(PublicInputs {
         context_hash: p.context_hash,
         nonce: p.nonce,
-        tax_id_commitment: p.tax_id_commitment,
+        tax_id_ct_digest: p.tax_id_ct_digest,
         issuer_pk: p.issuer_pk,
+        tax_id_ciphertext: p.tax_id_ciphertext,
     })
 }

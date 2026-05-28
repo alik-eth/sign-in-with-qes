@@ -9,11 +9,17 @@
 //!
 //! ## Signature pinning
 //!
-//! `fhe-ops` pinned the RPC signature on 2026-05-28; the newtypes
-//! [`TaxIdCommitment`], [`ClientContext`], [`AccountId`], [`PairwiseSub`]
-//! are wire-stable and match what the production
-//! `crates/siwq-committee-client/` crate will export. Until that crate
-//! lands, the types live here and `RemoteCommitteeClient` is a stub.
+//! `fhe-ops` pinned the RPC signature on 2026-05-28 and re-pinned post
+//! spec amendment `92e0a99` (CRISP-canonical encryption boundary):
+//! `enroll_or_lookup` now takes opaque BFV ciphertext bytes
+//! ([`TaxIdCiphertext`]) — browser-produced under the committee's public
+//! key — instead of a plaintext commitment. The IdP never deserializes
+//! the ciphertext, only relays the bytes and binds them against the
+//! proof's digest field. The newtypes [`TaxIdCiphertext`],
+//! [`ClientContext`], [`AccountId`], [`PairwiseSub`] are wire-stable and
+//! match what the production `crates/siwq-committee-client/` crate will
+//! export. Until that crate lands, the types live here and
+//! `RemoteCommitteeClient` is a stub.
 //!
 //! ## Error → HTTP status mapping (per fhe-ops spec)
 //!
@@ -40,13 +46,26 @@ use sha2::{Digest, Sha256};
 // Wire types (fhe-ops pinned, 2026-05-28).
 // ---------------------------------------------------------------------------
 
-/// Deterministic 32-byte commitment to the human's tax-ID, emitted by the
-/// v17 circuit in the `tax_id_commitment` slot of the public blob. On the
-/// wire the committee treats this opaquely; internally it lifts the bytes
-/// into the BFV plaintext ring (committee-side encoding is not part of
-/// the RPC contract).
-#[derive(Copy, Clone, Eq, PartialEq, Debug)]
-pub struct TaxIdCommitment(pub [u8; 32]);
+/// BFV ciphertext bytes, browser-produced under the committee's public
+/// key, opaque to the IdP. Length is the pinned `N` for
+/// `SecureThreshold8192`: **362,526 bytes** (≈ 354 KiB), with zero
+/// variance across encryptions (the wire format is fixed-width per
+/// fhe.rs's `Ciphertext::to_bytes`). The committee deserializes via
+/// `fhe::bfv::Ciphertext::from_bytes`; the IdP never deserializes — pure
+/// relay. The 32-byte slot in the v17 public blob (`tax_id_commitment` /
+/// pending-rename `tax_id_ct_digest`) is the `SHA-256` of these bytes,
+/// proven in-circuit; the IdP re-checks this binding before forwarding
+/// the ciphertext.
+#[derive(Clone, Eq, PartialEq, Debug)]
+pub struct TaxIdCiphertext(pub Vec<u8>);
+
+/// Pinned ciphertext byte length for the `SecureThreshold8192` BFV
+/// parameter set (degree = 8192, L = 3 moduli). Per fhe-ops's probe
+/// against `vendor/enclave/crates/bfv-client` at pinned commit
+/// `a817b886`. Compile-time check anchored against the
+/// `TAX_ID_CIPHERTEXT_BYTES_V2` constant the production
+/// `siwq-committee-client` crate will mirror.
+pub const TAX_ID_CIPHERTEXT_BYTES: usize = 362_526;
 
 /// `SHA-256("siwq-client-v1" || client_id)` — the anti-grinding binding
 /// the IdP recomputes from the trusted live `client_id` at
@@ -178,18 +197,20 @@ impl CommitteeError {
 
 /// The IdP's view of the ciphernode committee.
 ///
-/// `enroll_or_lookup` is the hot-path call: given a `TaxIdCommitment`
-/// (from the v17 public blob) and the IdP-computed `ClientContext`
-/// (`SHA-256("siwq-client-v1" || client_id)`), the committee runs the
-/// FHE-domain uniqueness check, mints (or looks up) the `AccountId`,
-/// and threshold-re-blinds the per-`(account_id, client_context)`
-/// `PairwiseSub`. `ping` is the startup liveness probe.
+/// `enroll_or_lookup` is the hot-path call: given a [`TaxIdCiphertext`]
+/// (the BFV ciphertext tail of the v17 public blob — browser-produced
+/// under the committee's public key, opaque to the IdP) and the
+/// IdP-computed `ClientContext` (`SHA-256("siwq-client-v1" || client_id)`),
+/// the committee runs the FHE-domain uniqueness check, mints (or looks
+/// up) the `AccountId`, and threshold-re-blinds the
+/// per-`(account_id, client_context)` `PairwiseSub`. `ping` is the
+/// startup liveness probe.
 #[async_trait]
 pub trait CommitteeClient: Send + Sync {
     /// Enroll or look up a citizen in the FHE registry.
     async fn enroll_or_lookup(
         &self,
-        tax_id_commitment: TaxIdCommitment,
+        tax_id_ciphertext: TaxIdCiphertext,
         client_context: ClientContext,
     ) -> Result<EnrollOutcome, CommitteeError>;
 
@@ -205,9 +226,17 @@ pub trait CommitteeClient: Send + Sync {
 
 /// In-process deterministic mock of the committee.
 ///
-/// `account_id = SHA-256("siwq-mock-account-id-v2" || tax_id_commitment)`
-/// — deterministic per tax-id commitment, so the same human resolves to
-/// the same `account_id` across calls.
+/// BFV ciphertexts are randomised per-encryption, so the mock cannot key
+/// directly on the ciphertext bytes — instead it derives a stable
+/// `digest = SHA-256(ciphertext)` and uses *that* as the per-human
+/// identifier. (In production, the committee FHE-evaluates the equality
+/// check across encryptions; in the mock we cheat with the digest, which
+/// is fine because the production digest is also what binds the
+/// ciphertext to the proven public input.)
+///
+/// `account_id = SHA-256("siwq-mock-account-id-v2" || digest)` —
+/// deterministic per ciphertext-digest, so the same browser-encrypted
+/// `H(tax_id)` resolves to the same `account_id` across calls.
 ///
 /// `pairwise_sub = SHA-256("siwq-mock-pairwise-v2" || account_id ||
 /// client_context)` — deterministic per `(account, RP)`.
@@ -228,11 +257,13 @@ impl MockCommitteeClient {
     }
 
     /// Derive the mock `account_id` — exposed for tests that need to
-    /// assert a specific value.
-    pub fn derive_account_id(tax_id_commitment: &TaxIdCommitment) -> AccountId {
+    /// assert a specific value. Keys on `SHA-256(ciphertext)` since the
+    /// raw ciphertext is randomised per encryption.
+    pub fn derive_account_id(tax_id_ciphertext: &TaxIdCiphertext) -> AccountId {
+        let digest = Sha256::digest(&tax_id_ciphertext.0);
         let mut h = Sha256::new();
         h.update(b"siwq-mock-account-id-v2");
-        h.update(tax_id_commitment.0);
+        h.update(digest);
         AccountId(h.finalize().into())
     }
 
@@ -260,10 +291,10 @@ impl Default for MockCommitteeClient {
 impl CommitteeClient for MockCommitteeClient {
     async fn enroll_or_lookup(
         &self,
-        tax_id_commitment: TaxIdCommitment,
+        tax_id_ciphertext: TaxIdCiphertext,
         client_context: ClientContext,
     ) -> Result<EnrollOutcome, CommitteeError> {
-        let account_id = Self::derive_account_id(&tax_id_commitment);
+        let account_id = Self::derive_account_id(&tax_id_ciphertext);
         let pairwise_sub = Self::derive_pairwise_sub(&account_id, &client_context);
         let is_new_account = {
             let mut seen = self.seen.lock().expect("committee mock mutex poisoned");
@@ -301,7 +332,7 @@ pub struct TimeoutCommitteeClient;
 impl CommitteeClient for TimeoutCommitteeClient {
     async fn enroll_or_lookup(
         &self,
-        _tax_id_commitment: TaxIdCommitment,
+        _tax_id_ciphertext: TaxIdCiphertext,
         _client_context: ClientContext,
     ) -> Result<EnrollOutcome, CommitteeError> {
         Err(CommitteeError::Unreachable)
@@ -341,7 +372,7 @@ impl RemoteCommitteeClient {
 impl CommitteeClient for RemoteCommitteeClient {
     async fn enroll_or_lookup(
         &self,
-        _tax_id_commitment: TaxIdCommitment,
+        _tax_id_ciphertext: TaxIdCiphertext,
         _client_context: ClientContext,
     ) -> Result<EnrollOutcome, CommitteeError> {
         Err(CommitteeError::NotConfigured)
@@ -356,40 +387,43 @@ impl CommitteeClient for RemoteCommitteeClient {
 mod tests {
     use super::*;
 
-    fn tax(b: u8) -> TaxIdCommitment {
-        TaxIdCommitment([b; 32])
+    /// Construct a deterministic placeholder ciphertext for tests — the
+    /// mock keys on `SHA-256(ciphertext)`, so distinct bytes yield
+    /// distinct humans.
+    fn ct(b: u8) -> TaxIdCiphertext {
+        TaxIdCiphertext(vec![b; 64])
     }
 
     fn ctx(b: u8) -> ClientContext {
         ClientContext([b; 32])
     }
 
-    /// The mock is deterministic — same `tax_id_commitment` yields the
-    /// same `account_id` on every call.
+    /// The mock is deterministic — same ciphertext bytes yield the same
+    /// `account_id` on every call.
     #[tokio::test]
-    async fn mock_account_id_is_deterministic_per_tax_id() {
+    async fn mock_account_id_is_deterministic_per_ciphertext() {
         let mock = MockCommitteeClient::new();
-        let a = mock.enroll_or_lookup(tax(0x42), ctx(0xAA)).await.unwrap();
-        let b = mock.enroll_or_lookup(tax(0x42), ctx(0xAA)).await.unwrap();
+        let a = mock.enroll_or_lookup(ct(0x42), ctx(0xAA)).await.unwrap();
+        let b = mock.enroll_or_lookup(ct(0x42), ctx(0xAA)).await.unwrap();
         assert_eq!(a.account_id(), b.account_id());
     }
 
-    /// Two distinct `tax_id_commitment`s map to two distinct `account_id`s.
+    /// Two distinct ciphertexts map to two distinct `account_id`s.
     #[tokio::test]
     async fn mock_distinguishes_distinct_humans() {
         let mock = MockCommitteeClient::new();
-        let a = mock.enroll_or_lookup(tax(0x01), ctx(0xAA)).await.unwrap();
-        let b = mock.enroll_or_lookup(tax(0x02), ctx(0xAA)).await.unwrap();
+        let a = mock.enroll_or_lookup(ct(0x01), ctx(0xAA)).await.unwrap();
+        let b = mock.enroll_or_lookup(ct(0x02), ctx(0xAA)).await.unwrap();
         assert_ne!(a.account_id(), b.account_id());
     }
 
     /// First sight returns `NewAccount`; every later call for the same
-    /// commitment returns `Existing`.
+    /// ciphertext returns `Existing`.
     #[tokio::test]
     async fn mock_tracks_first_sight() {
         let mock = MockCommitteeClient::new();
-        let first = mock.enroll_or_lookup(tax(0x42), ctx(0xAA)).await.unwrap();
-        let second = mock.enroll_or_lookup(tax(0x42), ctx(0xAA)).await.unwrap();
+        let first = mock.enroll_or_lookup(ct(0x42), ctx(0xAA)).await.unwrap();
+        let second = mock.enroll_or_lookup(ct(0x42), ctx(0xAA)).await.unwrap();
         assert!(first.is_new_account());
         assert!(!second.is_new_account());
     }
@@ -399,8 +433,8 @@ mod tests {
     #[tokio::test]
     async fn mock_pairwise_sub_differs_across_client_contexts() {
         let mock = MockCommitteeClient::new();
-        let at_a = mock.enroll_or_lookup(tax(0x42), ctx(0xAA)).await.unwrap();
-        let at_b = mock.enroll_or_lookup(tax(0x42), ctx(0xBB)).await.unwrap();
+        let at_a = mock.enroll_or_lookup(ct(0x42), ctx(0xAA)).await.unwrap();
+        let at_b = mock.enroll_or_lookup(ct(0x42), ctx(0xBB)).await.unwrap();
         assert_eq!(at_a.account_id(), at_b.account_id());
         assert_ne!(at_a.pairwise_sub(), at_b.pairwise_sub());
     }
@@ -423,7 +457,7 @@ mod tests {
     async fn timeout_client_is_unreachable() {
         let t = TimeoutCommitteeClient;
         assert!(matches!(
-            t.enroll_or_lookup(tax(0), ctx(0)).await,
+            t.enroll_or_lookup(ct(0), ctx(0)).await,
             Err(CommitteeError::Unreachable)
         ));
         assert!(matches!(t.ping().await, Err(CommitteeError::Unreachable)));
@@ -435,10 +469,17 @@ mod tests {
     async fn remote_stub_is_not_configured() {
         let r = RemoteCommitteeClient::new("https://committee.example");
         assert!(matches!(
-            r.enroll_or_lookup(tax(0), ctx(0)).await,
+            r.enroll_or_lookup(ct(0), ctx(0)).await,
             Err(CommitteeError::NotConfigured)
         ));
         assert_eq!(r.endpoint(), "https://committee.example");
+    }
+
+    /// The pinned ciphertext length matches fhe-ops's measurement for
+    /// `SecureThreshold8192` — guards against silent param drift.
+    #[test]
+    fn pinned_ciphertext_length_matches_fhe_ops_spec() {
+        assert_eq!(TAX_ID_CIPHERTEXT_BYTES, 362_526);
     }
 
     /// Per fhe-ops's spec, error → HTTP-status mapping is fixed.

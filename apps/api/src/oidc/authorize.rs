@@ -30,7 +30,9 @@ use sha2::{Digest, Sha256};
 use sqlx::SqlitePool;
 
 use super::OidcState;
-use crate::committee::{ClientContext, CommitteeError, TaxIdCommitment};
+use crate::committee::{
+    ClientContext, CommitteeError, TaxIdCiphertext, TAX_ID_CIPHERTEXT_BYTES,
+};
 use crate::error::ApiError;
 use crate::oidc::{codes, consent};
 use crate::{accounts, challenges, clients, public_blob, util};
@@ -276,15 +278,17 @@ async fn grant_consent(
 
 /// The authentication core — the single v17 path.
 ///
-/// 1. parse the v17 blob,
+/// 1. parse the v17 blob (header + BFV ciphertext tail),
 /// 2. re-derive `client_context` from the live `client_id` and assert it
 ///    matches the blob (anti-grinding gate),
 /// 3. consume the freshness challenge (nonce + context_hash),
 /// 4. verify the Longfellow proof in-process,
-/// 5. validate `issuer_pk` against the trusted EU QTSP list,
-/// 6. forward `tax_id_commitment` to the FHE committee,
-/// 7. upsert the `account_id` row, store the per-RP `pairwise_sub`,
-/// 8. route through first-time-then-remembered consent.
+/// 5. bind the appended `tax_id_ciphertext` tail to the proof's
+///    `tax_id_ct_digest` (CRISP-canonical ciphertext-digest gate),
+/// 6. validate `issuer_pk` against the trusted EU QTSP list,
+/// 7. forward `tax_id_ciphertext` to the FHE committee,
+/// 8. upsert the `account_id` row, store the per-RP `pairwise_sub`,
+/// 9. route through first-time-then-remembered consent.
 async fn run_v17_authentication(
     state: &OidcState,
     req: &VerifyRequest,
@@ -295,9 +299,20 @@ async fn run_v17_authentication(
     let public_blob_bytes = util::b64_decode(&req.public_blob)
         .map_err(|e| format!("public_blob is not base64: {e}"))?;
 
-    // 1. Parse v17 blob — anything else (v16, v18, …) fails the schema gate.
+    // 1. Parse v17 blob — anything else (v16, v18, …) fails the schema
+    // gate; the parser also enforces the pinned tail length.
     let public = public_blob::parse(&public_blob_bytes)
         .map_err(|e| format!("public_blob does not parse: {e}"))?;
+    // Defence-in-depth: re-assert the pinned tail length the parser
+    // already enforced. Cheap, and pins the constant to `committee.rs`
+    // (the source of truth for downstream consumers).
+    if public.tax_id_ciphertext.len() != TAX_ID_CIPHERTEXT_BYTES {
+        return Err(format!(
+            "tax_id_ciphertext length {} != pinned BFV size {}",
+            public.tax_id_ciphertext.len(),
+            TAX_ID_CIPHERTEXT_BYTES
+        ));
+    }
 
     // 2. Anti-grinding: the proof's `context_hash` must commit to the
     // live `client_context`. The IdP recomputes `client_context` from the
@@ -319,20 +334,33 @@ async fn run_v17_authentication(
         .map_err(|e| format!("verification task failed: {e}"))?
         .map_err(|e| format!("proof rejected: {e:#}"))?;
 
-    // 5. Off-circuit anchor check: the issuer must be a trusted EU QTSP.
+    // 5. CRISP-canonical ciphertext-digest binding. The proof commits
+    // to `tax_id_ct_digest` as a public input, but on its own that does
+    // not constrain the appended ciphertext bytes — a malicious client
+    // could attach someone else's ciphertext to a valid proof. This
+    // check (one SHA-256 over 362_526 B; ~microseconds) closes the
+    // binding before the ciphertext leaves the IdP for the committee.
+    longfellow::p7s_zk::parser::verify_ciphertext_digest(&public_blob_bytes)
+        .map_err(|e| format!("ciphertext-digest binding failed: {e:#}"))?;
+
+    // 6. Off-circuit anchor check: the issuer must be a trusted EU QTSP.
     state
         .app
         .trusted_list
         .validate_issuer(&outputs.issuer_pk, util::now_unix())
         .map_err(|e| format!("issuer not trusted: {e}"))?;
 
-    // 6. FHE committee — emit `(account_id, pairwise_sub)` for the
-    // verified human. Every transport / protocol failure surfaces as
-    // `access_denied` on the OIDC redirect; the HTTP status distinction
-    // is for telemetry only.
+    // 7. FHE committee — relay the ciphertext bytes, opaque to the IdP,
+    // and emit `(account_id, pairwise_sub)` for the verified human.
+    // Every transport / protocol failure surfaces as `access_denied` on
+    // the OIDC redirect; the HTTP-status distinction is for telemetry
+    // only.
     let outcome = state
         .committee
-        .enroll_or_lookup(TaxIdCommitment(public.tax_id_commitment), client_context)
+        .enroll_or_lookup(
+            TaxIdCiphertext(public.tax_id_ciphertext.clone()),
+            client_context,
+        )
         .await
         .map_err(map_committee_error)?;
     let account_id_bytes = outcome.account_id().0;

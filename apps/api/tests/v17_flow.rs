@@ -33,7 +33,7 @@ use serde_json::Value;
 use tower::ServiceExt;
 
 use siwq_api::committee::{
-    ClientContext, CommitteeClient, MockCommitteeClient, TaxIdCommitment, TimeoutCommitteeClient,
+    ClientContext, CommitteeClient, MockCommitteeClient, TaxIdCiphertext, TimeoutCommitteeClient,
 };
 use siwq_api::config::Config;
 use siwq_api::oidc::jwt::OidcKeys;
@@ -249,9 +249,13 @@ async fn v16_blob_is_rejected_with_access_denied() {
     let db = state.app.db.clone();
     let app = oidc::router(state);
 
-    // Synthesize a 165-byte blob with the v16 schema (16) — the v17 parser
-    // gates on `schema == 17` and rejects everything else.
-    let mut blob = vec![0u8; 165];
+    // Synthesize a full-length v17 envelope (165 B header + 362_526 B
+    // ciphertext tail) but with the schema field set to 16 — the v17
+    // parser gates on `schema == 17` and rejects everything else.
+    // Using the full length ensures the schema gate (not the length
+    // gate) is what trips first, so the test exercises the intended
+    // failure mode.
+    let mut blob = vec![0u8; 165 + 362_526];
     blob[0..4].copy_from_slice(&16u32.to_le_bytes());
     let proof = vec![0u8; 16]; // proof bytes are irrelevant once parse fails.
 
@@ -294,9 +298,9 @@ async fn v17_happy_path_against_mock_committee() {
     seed_challenge(&state, "chal-v17-happy").await;
     let db = state.app.db.clone();
     let public = public_blob::parse(PUBLIC_BLOB).expect("parse the fixture public blob");
-    let expected_tax = TaxIdCommitment(public.tax_id_commitment);
+    let expected_ct = TaxIdCiphertext(public.tax_id_ciphertext.clone());
     let expected_ctx = client_context_for(CLIENT_ID);
-    let expected_account_id = MockCommitteeClient::derive_account_id(&expected_tax);
+    let expected_account_id = MockCommitteeClient::derive_account_id(&expected_ct);
     let expected_pairwise =
         MockCommitteeClient::derive_pairwise_sub(&expected_account_id, &expected_ctx);
     let expected_oidc_sub = expected_pairwise.to_oidc_sub();
