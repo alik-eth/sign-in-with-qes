@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 use sqlx::SqlitePool;
 use tower::ServiceExt;
 
+use siwq_api::committee::MockCommitteeClient;
 use siwq_api::config::Config;
 use siwq_api::dashboard::{dashboard_router, DashboardState};
 use siwq_api::db;
@@ -35,6 +36,8 @@ async fn harness() -> Harness {
         db: db.clone(),
         config: Arc::new(Config::for_test()),
         email: sender.clone(),
+        committee: Arc::new(MockCommitteeClient::new()),
+        committee_pubkey_hex: None,
     };
     Harness {
         router: dashboard_router(state),

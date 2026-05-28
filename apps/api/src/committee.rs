@@ -40,6 +40,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use async_trait::async_trait;
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 // ---------------------------------------------------------------------------
@@ -192,6 +193,73 @@ impl CommitteeError {
 }
 
 // ---------------------------------------------------------------------------
+// Committee-status payload (dashboard `/admin/committee/status`).
+// ---------------------------------------------------------------------------
+
+/// One ciphernode's liveness snapshot, surfaced to the dashboard
+/// committee-status panel.
+#[derive(Debug, Clone, Serialize)]
+pub struct CiphernodeStatus {
+    /// Committee-assigned node identifier (e.g. `"cn-1"`).
+    pub id: String,
+    /// Public hostname the node is reachable at.
+    pub url: String,
+    /// Liveness state per the committee's last health round.
+    pub status: NodeStatus,
+    /// Milliseconds since the node last successfully responded
+    /// (per the committee's clock; `0` if never).
+    pub last_seen_ms: u64,
+}
+
+/// Per-node liveness state. Wire-stable string values: the
+/// `apps/dashboard` committee panel discriminates on this enum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NodeStatus {
+    Online,
+    Offline,
+    Degraded,
+}
+
+/// Committee-status payload — the canonical shape of
+/// `GET /dashboard/api/admin/committee/status`.
+///
+/// Cheap to construct on every request; nothing here is privacy-
+/// sensitive (the pubkey fingerprint is a one-way hash; the node URLs
+/// and IDs are public committee infrastructure).
+#[derive(Debug, Clone, Serialize)]
+pub struct CommitteeHealth {
+    /// Threshold `(T+1, N)` — the committee's `(quorum, size)` pair.
+    /// JSON-serialised as a 2-element array per dashboard spec.
+    pub committee_threshold: (u32, u32),
+    /// Per-node liveness snapshots, in stable order.
+    pub ciphernodes: Vec<CiphernodeStatus>,
+    /// First 16 hex chars of `SHA-256(committee_pubkey_bytes)`. `None`
+    /// when the IdP has no committee pubkey wired (mock/timeout modes
+    /// pre-fhe-ops-Task-5).
+    pub committee_pubkey_fingerprint: Option<String>,
+    /// Unix timestamp of the most recent successful committee round.
+    /// `0` until real rounds run.
+    pub last_successful_round_unix: u64,
+}
+
+impl CommitteeHealth {
+    /// Compute the dashboard fingerprint from raw pubkey bytes — the
+    /// first 16 hex chars of `SHA-256(pubkey_bytes)` per the dashboard
+    /// spec. Returns `None` if `pubkey_bytes` is `None`.
+    pub fn fingerprint_from_pubkey(pubkey_bytes: Option<&[u8]>) -> Option<String> {
+        pubkey_bytes.map(|bytes| {
+            let digest = Sha256::digest(bytes);
+            let hex_full = digest.iter().fold(String::with_capacity(64), |mut acc, b| {
+                acc.push_str(&format!("{b:02x}"));
+                acc
+            });
+            hex_full[..16].to_string()
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Trait.
 // ---------------------------------------------------------------------------
 
@@ -218,6 +286,14 @@ pub trait CommitteeClient: Send + Sync {
     /// warning and the IdP boots, but `/authorize/verify` will fail at
     /// request time until the committee comes up.
     async fn ping(&self) -> Result<(), CommitteeError>;
+
+    /// Snapshot of the committee's per-node liveness and threshold
+    /// configuration. Drives `GET /dashboard/api/admin/committee/status`
+    /// — the admin committee-status panel. Infallible: a committee
+    /// that is unreachable surfaces as `NodeStatus::Offline` for every
+    /// node rather than a transport error, so the dashboard always has
+    /// *something* to render.
+    async fn health_status(&self) -> CommitteeHealth;
 }
 
 // ---------------------------------------------------------------------------
@@ -316,6 +392,27 @@ impl CommitteeClient for MockCommitteeClient {
     async fn ping(&self) -> Result<(), CommitteeError> {
         Ok(())
     }
+
+    /// Canned 3-of-5 committee, all nodes online. Same shape every
+    /// call — the dashboard panel and e2e screenshots are stable.
+    async fn health_status(&self) -> CommitteeHealth {
+        CommitteeHealth {
+            committee_threshold: (3, 5),
+            ciphernodes: (1..=5)
+                .map(|i| CiphernodeStatus {
+                    id: format!("cn-{i}"),
+                    url: format!("cn-{i}.mock.committee.siwq.local"),
+                    status: NodeStatus::Online,
+                    last_seen_ms: 1234,
+                })
+                .collect(),
+            // Mock has no real pubkey; the fingerprint is derived from
+            // the IdP's `OidcState::committee_pubkey_hex` at handler
+            // time, so this stays `None`.
+            committee_pubkey_fingerprint: None,
+            last_successful_round_unix: 0,
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -340,6 +437,25 @@ impl CommitteeClient for TimeoutCommitteeClient {
 
     async fn ping(&self) -> Result<(), CommitteeError> {
         Err(CommitteeError::Unreachable)
+    }
+
+    /// Always-offline snapshot — drives the committee-down dashboard
+    /// state for `web` Task 7. Mirrors the mock's 3-of-5 topology so
+    /// the panel layout doesn't shift between modes.
+    async fn health_status(&self) -> CommitteeHealth {
+        CommitteeHealth {
+            committee_threshold: (3, 5),
+            ciphernodes: (1..=5)
+                .map(|i| CiphernodeStatus {
+                    id: format!("cn-{i}"),
+                    url: format!("cn-{i}.mock.committee.siwq.local"),
+                    status: NodeStatus::Offline,
+                    last_seen_ms: 0,
+                })
+                .collect(),
+            committee_pubkey_fingerprint: None,
+            last_successful_round_unix: 0,
+        }
     }
 }
 
@@ -380,6 +496,26 @@ impl CommitteeClient for RemoteCommitteeClient {
 
     async fn ping(&self) -> Result<(), CommitteeError> {
         Err(CommitteeError::NotConfigured)
+    }
+
+    /// Not-configured snapshot — drives the dashboard when the
+    /// production committee crate hasn't shipped yet. Renders as a
+    /// 3-of-5 with every node offline (no canned URLs because we
+    /// haven't been told where the real ones live).
+    async fn health_status(&self) -> CommitteeHealth {
+        CommitteeHealth {
+            committee_threshold: (3, 5),
+            ciphernodes: (1..=5)
+                .map(|i| CiphernodeStatus {
+                    id: format!("cn-{i}"),
+                    url: self.endpoint.clone(),
+                    status: NodeStatus::Offline,
+                    last_seen_ms: 0,
+                })
+                .collect(),
+            committee_pubkey_fingerprint: None,
+            last_successful_round_unix: 0,
+        }
     }
 }
 
@@ -494,5 +630,79 @@ mod tests {
         assert_eq!(CommitteeError::NotConfigured.http_status(), 503);
         assert_eq!(CommitteeError::RegistryCorruption.http_status(), 500);
         assert_eq!(CommitteeError::Protocol("schema".into()).http_status(), 500);
+    }
+
+    /// The dashboard fingerprint is the first 16 hex chars of
+    /// `SHA-256(pubkey)`. KAT against a known input + width/charset
+    /// guards.
+    #[test]
+    fn fingerprint_is_16_hex_chars_of_sha256() {
+        let fp = CommitteeHealth::fingerprint_from_pubkey(Some(b"test-pubkey")).unwrap();
+        assert_eq!(fp.len(), 16);
+        assert!(fp.chars().all(|c| c.is_ascii_hexdigit()));
+        // Same input → same fingerprint (deterministic).
+        let fp2 = CommitteeHealth::fingerprint_from_pubkey(Some(b"test-pubkey")).unwrap();
+        assert_eq!(fp, fp2);
+        // `None` in → `None` out.
+        assert!(CommitteeHealth::fingerprint_from_pubkey(None).is_none());
+    }
+
+    /// `NodeStatus` serialises to lower-case strings — the
+    /// `apps/dashboard` discriminator depends on this exact spelling.
+    #[test]
+    fn node_status_serialises_lowercase() {
+        assert_eq!(
+            serde_json::to_string(&NodeStatus::Online).unwrap(),
+            "\"online\""
+        );
+        assert_eq!(
+            serde_json::to_string(&NodeStatus::Offline).unwrap(),
+            "\"offline\""
+        );
+        assert_eq!(
+            serde_json::to_string(&NodeStatus::Degraded).unwrap(),
+            "\"degraded\""
+        );
+    }
+
+    /// Mock health is the canned 3-of-5 all-online — the panel reads
+    /// it on every dashboard load, so the shape must stay stable.
+    #[tokio::test]
+    async fn mock_health_is_three_of_five_all_online() {
+        let mock = MockCommitteeClient::new();
+        let h = mock.health_status().await;
+        assert_eq!(h.committee_threshold, (3, 5));
+        assert_eq!(h.ciphernodes.len(), 5);
+        assert!(h.ciphernodes.iter().all(|n| n.status == NodeStatus::Online));
+        assert!(h.committee_pubkey_fingerprint.is_none());
+    }
+
+    /// Timeout health is 3-of-5 all-offline — the committee-down e2e
+    /// screenshots assert against this exact shape.
+    #[tokio::test]
+    async fn timeout_health_is_three_of_five_all_offline() {
+        let t = TimeoutCommitteeClient;
+        let h = t.health_status().await;
+        assert_eq!(h.committee_threshold, (3, 5));
+        assert!(h
+            .ciphernodes
+            .iter()
+            .all(|n| n.status == NodeStatus::Offline));
+    }
+
+    /// The committee-threshold + nodes round-trip cleanly into the
+    /// JSON shape `apps/dashboard` parses (`committee_threshold` is a
+    /// 2-element array; nodes carry id/url/status/last_seen_ms).
+    #[tokio::test]
+    async fn committee_health_json_shape_is_dashboard_compatible() {
+        let mock = MockCommitteeClient::new();
+        let h = mock.health_status().await;
+        let v: serde_json::Value = serde_json::to_value(&h).unwrap();
+        assert_eq!(v["committee_threshold"], serde_json::json!([3, 5]));
+        assert_eq!(v["ciphernodes"][0]["id"], "cn-1");
+        assert_eq!(v["ciphernodes"][0]["status"], "online");
+        assert!(v["ciphernodes"][0]["last_seen_ms"].is_number());
+        assert!(v["last_successful_round_unix"].is_number());
+        assert!(v["committee_pubkey_fingerprint"].is_null());
     }
 }

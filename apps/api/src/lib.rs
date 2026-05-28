@@ -160,7 +160,9 @@ pub async fn run() -> anyhow::Result<()> {
         keys: Arc::new(oidc_keys),
         committee,
         // CRISP-canonical pubkey accessor not yet wired (awaiting
-        // fhe-ops Task 5). `apps/web` parses `null` presence-tolerantly.
+        // fhe-ops Task 5). `apps/web` parses `null` presence-tolerantly;
+        // the dashboard committee-status panel renders the fingerprint
+        // as absent.
         committee_pubkey_hex: None,
     };
 
@@ -180,6 +182,11 @@ pub fn build_app(oidc_state: oidc::OidcState) -> axum::Router {
         config: Arc::clone(&app_state.config),
         // 2b ships only the dev-mode logger; an SMTP sender is additive.
         email: Arc::new(email::DevLogSender::new()),
+        // Re-share the same committee client + pubkey the OIDC stack
+        // uses, so the admin committee-status panel reflects what
+        // `/authorize/verify` is actually calling.
+        committee: Arc::clone(&oidc_state.committee),
+        committee_pubkey_hex: oidc_state.committee_pubkey_hex.clone(),
     };
 
     // Serve the built apps/dashboard bundle, mirroring how apps/web is served

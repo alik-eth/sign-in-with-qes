@@ -16,6 +16,7 @@ use axum::routing::{get, patch, post};
 use axum::Router;
 use sqlx::SqlitePool;
 
+use crate::committee::CommitteeClient;
 use crate::config::Config;
 use crate::email::EmailSender;
 
@@ -28,6 +29,13 @@ pub struct DashboardState {
     pub config: Arc<Config>,
     /// Magic-link email delivery.
     pub email: Arc<dyn EmailSender>,
+    /// FHE ciphernode committee client — backs the admin
+    /// committee-status panel (`/admin/committee/status`).
+    pub committee: Arc<dyn CommitteeClient>,
+    /// Hex-encoded BFV committee public key, when known. Hashed by the
+    /// committee-status handler into the dashboard fingerprint. `None`
+    /// in mock/timeout modes pre-fhe-ops-Task-5.
+    pub committee_pubkey_hex: Option<String>,
 }
 
 impl FromRef<DashboardState> for SqlitePool {
@@ -72,6 +80,10 @@ pub fn dashboard_router(state: DashboardState) -> Router {
         .route(
             "/dashboard/api/admin/accounts/lookup-by-pairwise",
             get(admin::lookup_by_pairwise),
+        )
+        .route(
+            "/dashboard/api/admin/committee/status",
+            get(admin::committee_status),
         )
         .with_state(state)
 }

@@ -17,6 +17,7 @@ use serde_json::{json, Value};
 use sqlx::SqlitePool;
 
 use super::DashboardState;
+use crate::committee::CommitteeHealth;
 use crate::config::Config;
 use crate::error::ApiError;
 use crate::operators::Operator;
@@ -156,6 +157,40 @@ pub async fn lookup_by_pairwise(
             "no pairwise row for the given (client_id, pairwise_sub)".into(),
         )),
     }
+}
+
+/// `GET /dashboard/api/admin/committee/status` — committee-status
+/// panel feed.
+///
+/// Surfaces the FHE ciphernode committee's live shape: threshold
+/// `(T+1, N)`, per-node liveness, public-key fingerprint, and the
+/// timestamp of the last successful round. Admin-only — the panel is
+/// part of the dashboard's operational surface, not the public OIDC
+/// surface.
+///
+/// The payload shape is wire-stable; `apps/dashboard`'s committee
+/// panel discriminates on `ciphernodes[].status` for the per-node
+/// indicator. The `committee_pubkey_fingerprint` is derived
+/// **handler-side** from `DashboardState::committee_pubkey_hex` so the
+/// trait method stays free of IdP-state coupling: the committee
+/// client owns the per-node liveness; the IdP owns the pubkey.
+///
+/// Failure modes are encoded into the payload (offline-everywhere is a
+/// valid response) rather than as HTTP errors — the panel always has
+/// something to render. The single error path is `500` if the
+/// configured `committee_pubkey_hex` is non-hex.
+pub async fn committee_status(
+    State(state): State<DashboardState>,
+    _admin: AdminOperator,
+) -> Result<Json<CommitteeHealth>, ApiError> {
+    let mut health = state.committee.health_status().await;
+    if let Some(hex) = state.committee_pubkey_hex.as_deref() {
+        let bytes = hex::decode(hex).map_err(|e| {
+            ApiError::Internal(format!("committee_pubkey_hex is not valid hex: {e}"))
+        })?;
+        health.committee_pubkey_fingerprint = CommitteeHealth::fingerprint_from_pubkey(Some(&bytes));
+    }
+    Ok(Json(health))
 }
 
 /// `POST /dashboard/api/admin/clients/{id}/reject` — reject a client and
