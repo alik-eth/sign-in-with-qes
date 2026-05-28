@@ -109,6 +109,7 @@ pub async fn authorize(
 
     let nonce = params.get("nonce").map(String::as_str);
     Html(login_page(
+        &state,
         &state.app.config.web_dist,
         &client,
         redirect_uri,
@@ -512,6 +513,7 @@ fn html_escape(s: &str) -> String {
 /// not built), a minimal built-in fallback page carries the same island so
 /// the flow stays exercisable.
 fn login_page(
+    oidc_state: &OidcState,
     web_dist: &str,
     client: &clients::RelyingParty,
     redirect_uri: &str,
@@ -523,6 +525,12 @@ fn login_page(
     // the WASM side binds it into the context preimage. The IdP re-asserts
     // the equality at `/authorize/verify`.
     let client_context_hex = hex::encode(compute_client_context(&client.client_id).0);
+    // CRISP-canonical (spec amendment 92e0a99): the browser BFV-encrypts
+    // H(tax_id) under the committee's threshold public key before
+    // emitting the v17 proof. The pubkey rides on the island as hex.
+    // `null` until the committee crate exposes a real pubkey accessor —
+    // `apps/web` parses it presence-tolerantly per their commit ade6dac.
+    let committee_pubkey: Option<String> = oidc_state.committee_pubkey_hex();
     let context = json!({
         "client_id": client.client_id,
         "client_name": client.client_name,
@@ -534,6 +542,7 @@ fn login_page(
         "challenge_url": "/auth/challenge",
         "submit_url": "/authorize/verify",
         "client_context": client_context_hex,
+        "committee_pubkey": committee_pubkey,
     });
     // Neutralize `</script>` breakout: `<` becomes the JSON escape `<`.
     let context_json = context.to_string().replace('<', "\\u003c");

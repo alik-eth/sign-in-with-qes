@@ -89,6 +89,7 @@ async fn test_state() -> OidcState {
         app,
         keys,
         committee: Arc::new(MockCommitteeClient::new()),
+        committee_pubkey_hex: None,
     }
 }
 

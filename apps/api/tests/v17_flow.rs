@@ -100,7 +100,12 @@ async fn test_state(committee: Arc<dyn CommitteeClient>) -> OidcState {
         .await
         .expect("register the test relying party");
     let keys = Arc::new(OidcKeys::from_pem(TEST_SIGNING_KEY_PEM, ISSUER).expect("load key"));
-    OidcState { app, keys, committee }
+    OidcState {
+        app,
+        keys,
+        committee,
+        committee_pubkey_hex: None,
+    }
 }
 
 async fn json_body(resp: Response) -> Value {

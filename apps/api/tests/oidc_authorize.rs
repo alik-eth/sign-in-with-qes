@@ -96,6 +96,7 @@ async fn test_state_with_trusted_list(trusted_list: TrustedList) -> OidcState {
         app,
         keys,
         committee: Arc::new(MockCommitteeClient::new()),
+        committee_pubkey_hex: None,
     }
 }
 

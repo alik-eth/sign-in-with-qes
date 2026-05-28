@@ -159,6 +159,9 @@ pub async fn run() -> anyhow::Result<()> {
         app: state,
         keys: Arc::new(oidc_keys),
         committee,
+        // CRISP-canonical pubkey accessor not yet wired (awaiting
+        // fhe-ops Task 5). `apps/web` parses `null` presence-tolerantly.
+        committee_pubkey_hex: None,
     };
 
     let app = build_app(oidc_state);

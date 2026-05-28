@@ -40,6 +40,22 @@ pub struct OidcState {
     /// `/authorize/verify`. Owned as `Arc<dyn>` so tests can drop in a
     /// `MockCommitteeClient` and production can wire the live RPC.
     pub committee: Arc<dyn CommitteeClient>,
+    /// The committee's threshold BFV public key, hex-encoded. Surfaced
+    /// on the `#siwq-oidc-context` island so the browser-side BFV
+    /// encryption (CRISP-canonical, spec amendment 92e0a99) has a key
+    /// to encrypt under. `None` until `fhe-ops` ships the real
+    /// pubkey accessor — `apps/web` parses it presence-tolerantly per
+    /// their commit `ade6dac`.
+    pub committee_pubkey_hex: Option<String>,
+}
+
+impl OidcState {
+    /// The committee's threshold BFV public key for the `/authorize`
+    /// island — hex of the raw pubkey bytes, or `None` if no committee
+    /// is wired up.
+    pub fn committee_pubkey_hex(&self) -> Option<String> {
+        self.committee_pubkey_hex.clone()
+    }
 }
 
 /// Router for the OIDC endpoints: discovery, JWKS, `/authorize`, and the
