@@ -413,19 +413,13 @@ pub fn parse_public_blob(blob: &[u8]) -> Result<ParsedPublic, anyhow::Error> {
     }
 
     let context_hash = r.read_array::<32>().context("public: context_hash")?;
-    // v15 (combined schema migration): no holder `pk` — removed from
-    // the public blob schema. v16 (remove the passkey): no per-app
-    // `nullifier` and no `enroll_commit` either.
     let nonce = r.read_array::<NONCE_BYTES>().context("public: nonce")?;
-    let enroll_nullifier = r
-        .read_array::<ENROLL_NULLIFIER_LEN>()
-        .context("public: enroll_nullifier")?;
 
-    // v14 (off-circuit anchor redesign): the trailing 4-byte
-    // `trust_anchor_index` is replaced by the 65-byte SEC1 issuer
-    // public key. Belt-and-suspenders: assert the uncompressed-point
-    // tag so a malformed blob fails here rather than at the sig-circuit
-    // field decode.
+    // v17 layout: `issuer_pk` now precedes `tax_id_commitment` (was the
+    // other way around in v16's `enroll_nullifier`-then-`issuer_pk`).
+    // The 65-byte SEC1 uncompressed-point tag is asserted up front so a
+    // malformed blob fails here rather than at the sig-circuit field
+    // decode.
     let issuer_pk = r.read_array::<PK_BYTES>().context("public: issuer_pk")?;
     if issuer_pk[0] != 0x04 {
         return Err(anyhow!(
@@ -434,6 +428,10 @@ pub fn parse_public_blob(blob: &[u8]) -> Result<ParsedPublic, anyhow::Error> {
         ));
     }
 
+    let tax_id_commitment = r
+        .read_array::<TAX_ID_COMMITMENT_LEN>()
+        .context("public: tax_id_commitment")?;
+
     if r.remaining() != 0 {
         return Err(anyhow!("public: {} trailing bytes after parse", r.remaining()));
     }
@@ -441,7 +439,7 @@ pub fn parse_public_blob(blob: &[u8]) -> Result<ParsedPublic, anyhow::Error> {
     Ok(ParsedPublic {
         context_hash,
         nonce,
-        enroll_nullifier,
         issuer_pk,
+        tax_id_commitment,
     })
 }

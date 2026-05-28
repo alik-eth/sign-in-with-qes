@@ -9,13 +9,16 @@
 //! Any change here must be matched in both the C++ source and the
 //! pre-compiled circuit. Treat as a frozen ABI surface.
 
-/// Wire-format schema version baked into both blobs. v16 (remove the
-/// passkey) is a hard fork over v15: it removes `holder_seed`, the
-/// per-app `nullifier`, the `enroll_commit` output, and the
-/// `holder_seed_commit` binding-JSON field — from the blob schema, the
-/// hash-circuit public inputs, and the witness blob. Hard fork — v15
-/// and v16 blobs are mutually rejected at the parser version gate.
-pub const BLOB_SCHEMA_VERSION: u32 = 16;
+/// Wire-format schema version baked into both blobs. v17 (CRISP/FHE
+/// eligibility) is a hard fork over v16: the 32-byte `enroll_nullifier`
+/// public output is repurposed as a `tax_id_commitment` (the FHE
+/// committee's enrollment-registry input), and the public-blob byte
+/// order is reshuffled to put `issuer_pk` before the commitment so the
+/// blob length stays 165 B and the spec layout
+/// `4 | 32 ctx | 32 nonce | 65 issuer_pk | 32 tax_id_commitment`
+/// matches §"Public blob layout (165 B, v17)". Hard fork — v16 and
+/// v17 blobs are mutually rejected at the parser version gate.
+pub const BLOB_SCHEMA_VERSION: u32 = 17;
 
 // ---- signed_content / context bounds ----
 
@@ -94,12 +97,22 @@ pub const SUBJECT_SN_ANCHOR_LEN: usize = 9;
 /// actual value length `L`, which lives in anchor byte 8.
 pub const SUBJECT_SN_WINDOW_LEN: usize = SUBJECT_SN_ANCHOR_LEN + STABLE_ID_MAX_LEN;
 
-// ---- enroll output ----
+// ---- v17 commitment output ----
 
-/// `enroll_nullifier` public output length (SHA-256). v16 (remove the
-/// passkey) dropped the per-app `nullifier` and the `enroll_commit`
-/// output; the enroll nullifier — the account anchor — stays.
-pub const ENROLL_NULLIFIER_LEN: usize = 32;
+/// v17 `tax_id_commitment` public-output length, in bytes. Same 32-byte
+/// slot v16's `enroll_nullifier` occupied — the in-circuit wire region
+/// (a 256-wire `push_target_be` block) is unchanged; only the meaning
+/// of the bytes flips from "per-RP-tagged nullifier" to "FHE-eligibility
+/// commitment to `H(tax_id)`". See spec §"`tax_id_commitment`
+/// construction" for the (CRISP/Enclave-defined) hash-to-curve shape
+/// that Task 2 / Task 4 will bake into the C++ circuit and host emitter.
+pub const TAX_ID_COMMITMENT_LEN: usize = 32;
+
+/// v16 compatibility alias — the in-circuit wire region still names its
+/// 256-wire push-target slot `enroll_nullifier` until Task 2 re-emits
+/// the C++ circuit. Rust mirrors should refer to [`TAX_ID_COMMITMENT_LEN`].
+#[deprecated(note = "use TAX_ID_COMMITMENT_LEN; removed once Task 2 renames the wire region")]
+pub const ENROLL_NULLIFIER_LEN: usize = TAX_ID_COMMITMENT_LEN;
 
 // ---- declaration whitelist ----
 
@@ -297,7 +310,11 @@ pub(crate) fn fill_hash_public_pre_mac(view: &mut SplitHashStatement<'_>, pub_: 
     *view.implicit_one = Field2_128::ONE;
     push_target_be(view.context_hash, &pub_.context_hash);
     push_bytes_lsb_first(view.nonce, &pub_.nonce);
-    push_target_be(view.enroll_nullifier, &pub_.enroll_nullifier);
+    // v17: the 32-byte slot the wire layout still names `enroll_nullifier`
+    // now carries the `tax_id_commitment` value. Wire-region rename is
+    // Task 2 (C++ circuit edit + regen); the host-side semantics flip
+    // here.
+    push_target_be(view.enroll_nullifier, &pub_.tax_id_commitment);
 }
 
 /// Fill the const-1 + issuer-pubkey region of a sig-circuit
@@ -476,8 +493,8 @@ mod tests {
         ParsedPublic {
             context_hash: [0xAB; 32],
             nonce: [0xCD; NONCE_BYTES],
-            enroll_nullifier: [0x33; ENROLL_NULLIFIER_LEN],
             issuer_pk,
+            tax_id_commitment: [0x33; TAX_ID_COMMITMENT_LEN],
         }
     }
 

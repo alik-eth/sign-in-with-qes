@@ -47,9 +47,9 @@ use rand::RngCore;
 
 /// Fiat-Shamir transcript seed for the dual-circuit p7s prover/verifier.
 ///
-/// Mirrors C++ `kHashTranscriptSeed = "p7s-16-hash"` — 11 ASCII bytes
+/// Mirrors C++ `kHashTranscriptSeed = "p7s-17-hash"` — 11 ASCII bytes
 /// (v16 remove-the-passkey bumped the seed from `"p7s-15-hash"`).
-pub(crate) const TRANSCRIPT_SEED: &[u8] = b"p7s-16-hash";
+pub(crate) const TRANSCRIPT_SEED: &[u8] = b"p7s-17-hash";
 
 /// Zero-knowledge prover for the p7s circuit.
 pub struct P7sZkProver {
@@ -382,13 +382,18 @@ fn reverse_to_le(be: &[u8; 32]) -> [u8; 32] {
     le
 }
 
-/// Outputs extracted from a verified p7s proof. Mirrors the public outputs
-/// the C++ `p7s_zk.cc:verify` returns. v16 (remove the passkey) dropped
-/// the per-app `nullifier` and the `enroll_commit` output.
+/// Outputs extracted from a verified p7s proof. Mirrors the public
+/// outputs the C++ `p7s_zk.cc:verify` returns. v17 (CRISP/FHE
+/// eligibility) repurposes the 32-byte `enroll_nullifier` slot as
+/// `tax_id_commitment` — the FHE-eligibility commitment to `H(tax_id)`
+/// the ciphernode committee re-checks against its enrollment registry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct P7sV12PublicOutputs {
-    /// Enroll nullifier (32 bytes BE) — the account anchor.
-    pub enroll_nullifier: [u8; 32],
+    /// v17 invariant 12 — FHE-eligibility commitment to `H(tax_id)`,
+    /// 32 bytes. Deterministic in the holder's tax-ID; carries no
+    /// information distinguishable from random absent the committee's
+    /// threshold-shared FHE secret key.
+    pub tax_id_commitment: [u8; 32],
     /// v14 (off-circuit anchor redesign) — issuer/root public key as a
     /// 65-byte SEC1 uncompressed point (`0x04 || X || Y`). The server
     /// checks it against its QTSP trusted list off-circuit.
@@ -398,7 +403,7 @@ pub struct P7sV12PublicOutputs {
 impl From<&ParsedPublic> for P7sV12PublicOutputs {
     fn from(p: &ParsedPublic) -> Self {
         Self {
-            enroll_nullifier: p.enroll_nullifier,
+            tax_id_commitment: p.tax_id_commitment,
             issuer_pk: p.issuer_pk,
         }
     }
@@ -413,7 +418,7 @@ mod tests {
 
     #[test]
     fn transcript_seed_is_p7s_16_hash() {
-        assert_eq!(TRANSCRIPT_SEED, b"p7s-16-hash");
+        assert_eq!(TRANSCRIPT_SEED, b"p7s-17-hash");
         assert_eq!(TRANSCRIPT_SEED.len(), 11);
     }
 

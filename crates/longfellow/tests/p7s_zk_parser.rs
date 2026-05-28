@@ -101,14 +101,14 @@ fn build_valid_public_blob() -> Vec<u8> {
     let mut blob = Vec::with_capacity(256);
     blob.extend_from_slice(&BLOB_SCHEMA_VERSION.to_le_bytes());
     blob.extend_from_slice(&[0u8; 32]);
-    // v15 (combined schema migration): no holder `pk`. v16 (remove the
-    // passkey): no per-app `nullifier` and no `enroll_commit`.
     blob.extend_from_slice(&[0u8; NONCE_BYTES]);
-    blob.extend_from_slice(&[0u8; ENROLL_NULLIFIER_LEN]);
-    // 65-byte SEC1 issuer_pk — first byte must be the 0x04 tag.
+    // v17 layout: issuer_pk before tax_id_commitment (was the other
+    // way around in v16). The 65-byte SEC1 issuer_pk's first byte
+    // must be the 0x04 uncompressed-point tag.
     let mut issuer_pk = [0u8; PK_BYTES];
     issuer_pk[0] = 0x04;
     blob.extend_from_slice(&issuer_pk);
+    blob.extend_from_slice(&[0u8; TAX_ID_COMMITMENT_LEN]);
     blob
 }
 
@@ -204,7 +204,7 @@ fn public_round_trip() {
     let parsed = parse_public_blob(&blob).expect("minimal valid public must parse");
     assert_eq!(parsed.issuer_pk[0], 0x04, "issuer_pk SEC1 tag");
     assert_eq!(parsed.context_hash, [0u8; 32]);
-    assert_eq!(parsed.enroll_nullifier, [0u8; ENROLL_NULLIFIER_LEN]);
+    assert_eq!(parsed.tax_id_commitment, [0u8; TAX_ID_COMMITMENT_LEN]);
 }
 
 #[test]
@@ -221,10 +221,9 @@ fn public_rejects_wrong_schema() {
 #[test]
 fn public_rejects_bad_issuer_pk_tag() {
     let mut blob = build_valid_public_blob();
-    let len = blob.len();
-    // issuer_pk occupies the trailing 65 bytes; its first byte is the
-    // SEC1 tag and must be 0x04 (uncompressed point).
-    blob[len - PK_BYTES] = 0x02;
+    // v17 layout: issuer_pk starts at byte 4 + 32 + NONCE_BYTES = 68;
+    // its first byte is the SEC1 tag and must be 0x04.
+    blob[4 + 32 + NONCE_BYTES] = 0x02;
     let err = parse_public_blob(&blob).expect_err("bad issuer_pk tag must reject");
     assert!(
         err.to_string().contains("SEC1 uncompressed point"),
@@ -245,9 +244,10 @@ fn public_rejects_trailing_bytes() {
 
 #[test]
 fn public_blob_length_is_165() {
-    // v16 public blob is 165 bytes (4 schema + 32 ctx_hash + 32 nonce
-    // + 32 enroll_nullifier + 65 issuer_pk). v16 (remove the passkey)
-    // dropped the per-app `nullifier` and the `enroll_commit` output.
+    // v17 public blob is 165 bytes (4 schema + 32 ctx_hash + 32 nonce
+    // + 65 issuer_pk + 32 tax_id_commitment). The 32-byte slot v16
+    // allocated to `enroll_nullifier` is repurposed and moves to the
+    // trailing position.
     assert_eq!(build_valid_public_blob().len(), 165);
 }
 

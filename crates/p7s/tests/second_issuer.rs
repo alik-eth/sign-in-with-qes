@@ -28,7 +28,7 @@
 //! (`gen_anchor_a_fixture`, `gen_second_issuer_fixture`) — running either
 //! twice yields byte-identical output.
 
-use p7s::{build_witness, host_verify, to_v16_blobs, PUBLIC_BLOB_LEN};
+use p7s::{build_witness, host_verify, to_v17_blobs, PUBLIC_BLOB_LEN};
 
 /// Canonical TestAnchorA v12 fixture (`gen_anchor_a_fixture`).
 const FIXTURE_ANCHOR_A: &[u8] =
@@ -74,23 +74,25 @@ fn second_issuer_pk_differs_from_test_anchor_a() {
 }
 
 #[test]
-fn second_issuer_pk_round_trips_through_v16_public_blob() {
+fn second_issuer_pk_round_trips_through_v17_public_blob() {
     let witness = build_witness(FIXTURE_ISSUER_B, b"0x").unwrap();
     let (_witness_blob, public_blob) =
-        to_v16_blobs(&witness).expect("to_v16_blobs must serialize the second-issuer witness");
+        to_v17_blobs(&witness).expect("to_v17_blobs must serialize the second-issuer witness");
     assert_eq!(
         public_blob.len(),
         PUBLIC_BLOB_LEN,
-        "v16 public blob is exactly {PUBLIC_BLOB_LEN} bytes",
+        "v17 public blob is exactly {PUBLIC_BLOB_LEN} bytes",
     );
 
-    // The emitted issuer_pk is the trailing 65 bytes of the public blob
-    // — the exact bytes `apps/api` reads back from a verified proof and
-    // checks against the EU trusted list.
-    let emitted = &public_blob[PUBLIC_BLOB_LEN - 65..];
+    // v17 layout: issuer_pk occupies bytes 68..133 (after schema +
+    // context_hash + nonce; before the trailing 32-byte
+    // tax_id_commitment). The exact bytes `apps/api` reads back from
+    // a verified proof and checks against the EU trusted list.
+    let issuer_pk_off = 4 + 32 + 32;
+    let emitted = &public_blob[issuer_pk_off..issuer_pk_off + 65];
     assert_eq!(
         emitted,
         witness.issuer_pk.as_slice(),
-        "the v16 public blob must carry the host-extracted issuer_pk verbatim",
+        "the v17 public blob must carry the host-extracted issuer_pk verbatim",
     );
 }

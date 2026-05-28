@@ -96,15 +96,15 @@ pub fn p7s_verify_v12_fixture(proof: &[u8]) -> Result<(), JsError> {
 /// statement it attests to.
 ///
 /// `public_blob` is the canonical, schema-versioned input the server
-/// re-verifies the proof against; `nonce` / `enroll_nullifier` are the
-/// individual public outputs already decoded out of it for the UI. All
-/// getters return owned `Uint8Array`-backed buffers.
+/// re-verifies the proof against; `nonce` / `tax_id_commitment` are
+/// the individual public outputs already decoded out of it for the UI.
+/// All getters return owned `Uint8Array`-backed buffers.
 #[wasm_bindgen]
 pub struct P7sProveResult {
     proof: Vec<u8>,
     public_blob: Vec<u8>,
     nonce: Vec<u8>,
-    enroll_nullifier: Vec<u8>,
+    tax_id_commitment: Vec<u8>,
     issuer_pk: Vec<u8>,
 }
 
@@ -116,7 +116,7 @@ impl P7sProveResult {
         self.proof.clone()
     }
 
-    /// Canonical v16 public blob — the statement the server verifies
+    /// Canonical v17 public blob — the statement the server verifies
     /// the proof against (`crate::p7s_zk::verify_v12`).
     #[wasm_bindgen(getter)]
     pub fn public_blob(&self) -> Vec<u8> {
@@ -129,11 +129,13 @@ impl P7sProveResult {
         self.nonce.clone()
     }
 
-    /// Enrollment nullifier (32 bytes) — the pseudonymous
-    /// "1 human = 1 account" sybil-resistance tag.
+    /// v17 `tax_id_commitment` (32 bytes) — the FHE-eligibility
+    /// commitment to `H(tax_id)` the ciphernode committee re-checks
+    /// against its enrollment registry. Replaces v16's
+    /// `enroll_nullifier` getter.
     #[wasm_bindgen(getter)]
-    pub fn enroll_nullifier(&self) -> Vec<u8> {
-        self.enroll_nullifier.clone()
+    pub fn tax_id_commitment(&self) -> Vec<u8> {
+        self.tax_id_commitment.clone()
     }
 
     /// Issuer/root public key (65-byte SEC1 `04 || X || Y`) — a v14
@@ -146,16 +148,13 @@ impl P7sProveResult {
 }
 
 /// Prove a real user `.p7s` (a CAdES QES document) with the Longfellow
-/// p7s v16 prover.
+/// p7s v17 prover.
 ///
 /// Unlike [`p7s_prove_v12_fixture`] — which proves an embedded fixture
 /// — this builds the witness from caller-supplied bytes: it parses the
-/// `.p7s` via the `p7s` crate, serializes the v16 witness/public blob
+/// `.p7s` via the `p7s` crate, serializes the v17 witness/public blob
 /// pair, runs the prover, and returns the proof alongside the public
 /// statement.
-///
-/// v16 (remove the passkey) dropped the `holder_seed` argument — the
-/// schema no longer carries a passkey-derived secret.
 ///
 /// @param {Uint8Array} p7s_bytes - Raw PKCS#7/CMS `.p7s` DER bytes.
 /// @param {Uint8Array} challenge - The verifier-chosen context. Must
@@ -169,8 +168,8 @@ pub fn p7s_prove(p7s_bytes: &[u8], challenge: &[u8]) -> Result<P7sProveResult, J
     let witness = p7s::build_witness(p7s_bytes, challenge)
         .map_err(|e| JsError::new(&format!("build_witness: {e}")))?;
 
-    // 2. Serialize the witness into the v16 witness/public blob pair.
-    let (witness_blob, public_blob) = p7s::to_v16_blobs(&witness)
+    // 2. Serialize the witness into the v17 witness/public blob pair.
+    let (witness_blob, public_blob) = p7s::to_v17_blobs(&witness)
         .map_err(|e| JsError::new(&format!("blob serialization: {e}")))?;
 
     // 3. Run the Longfellow prover over the blob pair.
@@ -185,7 +184,7 @@ pub fn p7s_prove(p7s_bytes: &[u8], challenge: &[u8]) -> Result<P7sProveResult, J
         proof,
         public_blob,
         nonce: parsed.nonce.to_vec(),
-        enroll_nullifier: parsed.enroll_nullifier.to_vec(),
+        tax_id_commitment: parsed.tax_id_commitment.to_vec(),
         issuer_pk: parsed.issuer_pk.to_vec(),
     })
 }

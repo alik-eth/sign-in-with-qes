@@ -31,17 +31,18 @@ use crate::p7s_zk::prover::{P7sV12PublicOutputs, TRANSCRIPT_SEED};
 /// prover constant; duplicated here so the verifier can be built with
 /// `--no-default-features --features verifier`).
 #[cfg(not(feature = "prover"))]
-const TRANSCRIPT_SEED: &[u8] = b"p7s-16-hash";
+const TRANSCRIPT_SEED: &[u8] = b"p7s-17-hash";
 
 /// Verifier-side mirror of the prover's `P7sV12PublicOutputs` struct.
 /// Duplicated under verifier-only builds so the verifier can return the
 /// extracted public outputs without depending on the prover module.
-/// v16 (remove the passkey) dropped the per-app `nullifier` and the
-/// `enroll_commit` output.
+/// v17 (CRISP/FHE eligibility) repurposes the 32-byte `enroll_nullifier`
+/// slot as `tax_id_commitment`.
 #[cfg(not(feature = "prover"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct P7sV12PublicOutputs {
-    pub enroll_nullifier: [u8; 32],
+    /// v17 invariant 12 — FHE-eligibility commitment to `H(tax_id)`.
+    pub tax_id_commitment: [u8; 32],
     /// v14 (off-circuit anchor redesign) — issuer/root public key as a
     /// 65-byte SEC1 uncompressed point (`0x04 || X || Y`).
     pub issuer_pk: [u8; 65],
@@ -51,7 +52,7 @@ pub struct P7sV12PublicOutputs {
 impl From<&ParsedPublic> for P7sV12PublicOutputs {
     fn from(p: &ParsedPublic) -> Self {
         Self {
-            enroll_nullifier: p.enroll_nullifier,
+            tax_id_commitment: p.tax_id_commitment,
             issuer_pk: p.issuer_pk,
         }
     }

@@ -1,4 +1,4 @@
-//! v13 witness / public blob serializer.
+//! v17 witness / public blob serializer.
 //!
 //! Inverse of the Longfellow prover's
 //! `p7s_zk::parser::{parse_witness_blob, parse_public_blob}`. Converts
@@ -10,27 +10,36 @@
 //!     `cert_tbs`, `signedAttrs`, the two ECDSA `(r, s)` pairs, and
 //!     every byte offset the circuit's structural parser walks);
 //!   * the **public blob** — the statement the verifier checks the
-//!     proof against (`context_hash`, `nonce`, `enroll_nullifier`,
-//!     `issuer_pk`).
+//!     proof against. v17 layout:
+//!     `4 schema | 32 context_hash | 32 nonce | 65 issuer_pk |
+//!      32 tax_id_commitment`.
+//!
+//! v17 (CRISP/FHE eligibility — supersedes v16): the 32-byte
+//! `enroll_nullifier` public-output slot is repurposed as
+//! `tax_id_commitment`, and `issuer_pk` moves ahead of the commitment
+//! to match the v2 spec's durable layout. The 165 B total is unchanged.
 //!
 //! The wire layout is a **frozen ABI** baked into the pre-compiled p7s
 //! circuit. Every constant below mirrors `longfellow`'s
-//! `p7s_zk::layout`; any drift is regression-pinned byte-for-byte by
-//! the golden-blob KAT in
-//! `crates/longfellow/tests/p7s_v16_blob_kat.rs`.
+//! `p7s_zk::layout`; the host-side `tax_id_commitment` is currently
+//! computed as a placeholder via `outputs::enroll_nullifier_v13` —
+//! Task 4 of the circuits v2 plan swaps it for the
+//! CRISP/Enclave-defined `H_to_curve("siwq-tax-id-v2" || tax_id_bytes)`
+//! once `fhe-ops` pins the BFV encoding.
 
 use sha2::{Digest, Sha256};
 
 use crate::{outputs, P7sError, P7sWitness};
 
-// ── Frozen v16 blob ABI (mirror of longfellow `p7s_zk::layout`) ──────
+// ── Frozen v17 blob ABI (mirror of longfellow `p7s_zk::layout`) ──────
 // Any change here MUST be matched in longfellow's `layout.rs` and the
-// pre-compiled circuit; the golden-blob KAT fails on drift.
+// pre-compiled circuit.
 
-/// Wire-format schema version baked into both blobs (v16 — remove the
-/// passkey: `holder_seed`, the per-app `nullifier`, the `enroll_commit`
-/// output, and the `holder_seed_commit` binding-JSON field are gone).
-const BLOB_SCHEMA_VERSION: u32 = 16;
+/// Wire-format schema version baked into both blobs (v17 —
+/// CRISP/FHE-eligibility: `enroll_nullifier` slot is repurposed as
+/// `tax_id_commitment`; layout is reshuffled so `issuer_pk` precedes
+/// the commitment).
+const BLOB_SCHEMA_VERSION: u32 = 17;
 /// Padded `context_bytes` length.
 const CONTEXT_MAX_BYTES: usize = 32;
 /// Padded `signed_content` length.
@@ -44,37 +53,38 @@ const SIGNED_ATTRS_MAX_BYTES: usize = 1536;
 /// Decoded freshness nonce length.
 const NONCE_BYTES: usize = 32;
 
-/// Serialized witness-blob length (v16). Equal to the sum of every
-/// field the Longfellow `parse_witness_blob` reads. v16 dropped the
-/// 4-byte `json_holder_seed_commit_offset`, the 64-byte
-/// `holder_seed_commit_hex`, and the 32-byte `holder_seed`
-/// (5012 → 4912).
+/// Serialized witness-blob length (v17). Byte-identical to v16: the v17
+/// cut-over only repurposes a public-output slot — no witness-side
+/// fields change.
 pub const WITNESS_BLOB_LEN: usize = 4912;
-/// Serialized public-blob length (v16): `4 schema | 32 context_hash |
-/// 32 nonce | 32 enroll_nullifier | 65 issuer_pk`. v16 dropped the
-/// 32-byte `nullifier` and the 32-byte `enroll_commit` (229 → 165).
+/// Serialized public-blob length (v17): `4 schema | 32 context_hash |
+/// 32 nonce | 65 issuer_pk | 32 tax_id_commitment` = 165 B (unchanged
+/// from v16; the `enroll_nullifier` slot is repurposed and moves to
+/// the trailing position).
 pub const PUBLIC_BLOB_LEN: usize = 165;
 
 /// Serialize a parsed [`P7sWitness`] into the `(witness_blob,
-/// public_blob)` byte pair the Longfellow p7s v16 prover consumes.
+/// public_blob)` byte pair the Longfellow p7s v17 prover consumes.
 ///
-/// `to_v16_blobs` is purely a re-layout: it slices witnessed byte
+/// `to_v17_blobs` is purely a re-layout: it slices witnessed byte
 /// ranges out of `witness.p7s_bytes`, translates the absolute offsets
 /// into the circuit's relative form, DER-decodes the two ECDSA
 /// signatures into raw `(r, s)` scalars, and hashes `signed_content` /
 /// `context` for the digests the public statement carries. The public
 /// blob also carries the host-extracted `issuer_pk` (v14 off-circuit
-/// anchor redesign). v16 (remove the passkey) drops the `holder_seed`
-/// witness and the per-app `nullifier` / `enroll_commit` public
-/// outputs. It performs **no** cryptographic verification —
-/// `build_witness` already validated the credential.
+/// anchor redesign) and the v17 `tax_id_commitment` — a placeholder
+/// computed via `outputs::enroll_nullifier_v13(stable_id)` until Task
+/// 4 swaps it for the CRISP/Enclave-defined hash-to-curve construction.
+///
+/// It performs **no** cryptographic verification — `build_witness`
+/// already validated the credential.
 ///
 /// # Errors
 /// Returns [`P7sError::Blob`] if any witnessed range falls outside the
 /// p7s bytes or a fixed-size field overflows its frozen circuit bound,
 /// and [`P7sError::BadSignature`] if either ECDSA signature fails to
 /// DER-decode.
-pub fn to_v16_blobs(witness: &P7sWitness) -> Result<(Vec<u8>, Vec<u8>), P7sError> {
+pub fn to_v17_blobs(witness: &P7sWitness) -> Result<(Vec<u8>, Vec<u8>), P7sError> {
     let p7s = &witness.p7s_bytes;
     let o = &witness.offsets;
 
@@ -148,19 +158,20 @@ pub fn to_v16_blobs(witness: &P7sWitness) -> Result<(Vec<u8>, Vec<u8>), P7sError
     // ── public blob ──────────────────────────────────────────────────
     let context_hash: [u8; 32] = Sha256::digest(&witness.context).into();
     let nonce = decode_hex::<NONCE_BYTES>(nonce_hex, "json_nonce")?;
-    let enroll_nullifier = outputs::enroll_nullifier_v13(stable_id);
+    // v17 placeholder — Task 4 swaps for
+    // `H_to_curve("siwq-tax-id-v2" || tax_id_bytes)` once `fhe-ops`
+    // pins the BFV plaintext-ring encoding. Same 32-byte slot v16's
+    // `enroll_nullifier` occupied; layout-wise it moves to the tail.
+    let tax_id_commitment = outputs::enroll_nullifier_v13(stable_id);
 
     let mut p = Vec::with_capacity(PUBLIC_BLOB_LEN);
     p.extend_from_slice(&BLOB_SCHEMA_VERSION.to_le_bytes());
     p.extend_from_slice(&context_hash);
-    // v15 (combined schema migration): no holder `pk` — removed from
-    // the public blob schema. v16 (remove the passkey): no per-app
-    // `nullifier` and no `enroll_commit` either.
     p.extend_from_slice(&nonce);
-    p.extend_from_slice(&enroll_nullifier);
-    // v14 (off-circuit anchor redesign): the host-extracted issuer
-    // public key (65-byte SEC1) replaces v13's `trust_anchor_index`.
+    // v17 layout: issuer_pk precedes tax_id_commitment (was the other
+    // way around in v16's `… nonce | enroll_nullifier | issuer_pk`).
     p.extend_from_slice(&witness.issuer_pk);
+    p.extend_from_slice(&tax_id_commitment);
     if p.len() != PUBLIC_BLOB_LEN {
         return Err(blob_err(format!(
             "public blob length {} != {PUBLIC_BLOB_LEN}",
@@ -311,8 +322,7 @@ mod tests {
     #[test]
     fn blob_length_constants_match_field_sums() {
         // Witness blob: every field the Longfellow `parse_witness_blob`
-        // reads (v16 — no `json_pk_offset` / `pk_hex`, no
-        // `json_holder_seed_commit_offset` / hex, no `holder_seed`).
+        // reads (v17 — byte-identical to v16; only public outputs flip).
         let witness = 4 + 4 + CONTEXT_MAX_BYTES
             + 4 + MAX_SIGNED_CONTENT
             + 4 + NONCE_HEX_LEN
@@ -324,9 +334,31 @@ mod tests {
             + 32 + 32 // content (r, s)
             + 4 + 4; // sn / dn offsets
         assert_eq!(witness, WITNESS_BLOB_LEN);
-        // Public blob (v16 — no holder `pk`, no per-app `nullifier`, no
-        // `enroll_commit`; the trailing 65-byte issuer_pk stays).
-        let public = 4 + 32 + NONCE_BYTES + 32 /* enroll_nullifier */ + 65 /* issuer_pk */;
+        // Public blob (v17): `4 schema | 32 context_hash | 32 nonce |
+        // 65 issuer_pk | 32 tax_id_commitment` = 165 B.
+        let public = 4 + 32 + NONCE_BYTES + 65 /* issuer_pk */ + 32 /* tax_id_commitment */;
         assert_eq!(public, PUBLIC_BLOB_LEN);
+        assert_eq!(PUBLIC_BLOB_LEN, 165);
+    }
+
+    /// v17 layout regression — a synthetic 165-byte blob with the
+    /// commitment slot painted `0xCC` carries the value in the
+    /// trailing 32-byte slot, and the issuer_pk SEC1 tag sits at
+    /// offset 4 + 32 + 32.
+    /// Parser-roundtrip is exercised in
+    /// `crates/longfellow/tests/p7s_v17_public_blob_layout.rs`
+    /// (kept on the longfellow side to avoid a p7s → longfellow
+    /// circular dep).
+    #[test]
+    fn v17_public_blob_field_offsets_match_spec_layout() {
+        // `4 schema | 32 context_hash | 32 nonce | 65 issuer_pk |
+        //  32 tax_id_commitment` = 165 B.
+        let schema_off = 0;
+        let context_hash_off = schema_off + 4;
+        let nonce_off = context_hash_off + 32;
+        let issuer_pk_off = nonce_off + NONCE_BYTES;
+        let commitment_off = issuer_pk_off + 65;
+        assert_eq!(commitment_off + 32, PUBLIC_BLOB_LEN);
+        assert_eq!(commitment_off, 133);
     }
 }
