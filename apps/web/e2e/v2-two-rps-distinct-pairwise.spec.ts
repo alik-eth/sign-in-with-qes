@@ -165,20 +165,21 @@ test.describe('v2 — cross-RP unlinkability + uniqueness', () => {
       ).not.toBe(subA);
 
       // Property 2: same underlying account_id, per the committee's FHE
-      // uniqueness recognition. Introspection via the rust-core debug
-      // endpoint (path TBD — coordinate via rust-core Task 6).
-      //
-      // TODO(rust-core): replace with the actual debug-endpoint URL +
-      // response shape.
-      const introspect = await page.request.get(
-        `/debug/account?pairwise_sub=${encodeURIComponent(subA)}`,
-      );
+      // uniqueness recognition. Introspection via the rust-core admin
+      // lookup endpoint (confirmed live; returns `{ account_id: <hex> }`).
+      const lookupUrl = (clientId: string, pairwiseSub: string): string => {
+        const p = new URLSearchParams({
+          client_id: clientId,
+          pairwise_sub: pairwiseSub,
+        });
+        return `/dashboard/api/admin/accounts/lookup-by-pairwise?${p.toString()}`;
+      };
+
+      const introspect = await page.request.get(lookupUrl(DEV_RP_A.clientId, subA));
       expect(introspect.status()).toBe(200);
       const a = (await introspect.json()) as { account_id?: string };
 
-      const introspect2 = await page.request.get(
-        `/debug/account?pairwise_sub=${encodeURIComponent(subB)}`,
-      );
+      const introspect2 = await page.request.get(lookupUrl(DEV_RP_B.clientId, subB));
       expect(introspect2.status()).toBe(200);
       const b = (await introspect2.json()) as { account_id?: string };
 
@@ -186,6 +187,7 @@ test.describe('v2 — cross-RP unlinkability + uniqueness', () => {
         a.account_id,
         'committee FHE-recognizes the same underlying account across RPs',
       ).toBe(b.account_id);
+      expect(a.account_id, 'account_id is set').toMatch(/^[0-9a-f]+$/);
     },
   );
 });
