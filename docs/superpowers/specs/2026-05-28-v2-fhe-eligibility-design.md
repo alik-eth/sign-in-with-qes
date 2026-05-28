@@ -25,7 +25,7 @@ Every login authenticates a unique human (per-RP) without the IdP ever seeing th
 - **JCJ coercion resistance.** Deferred to v3. A coercer with the citizen's QES + a captured ciphernode response could still confirm participation by replaying the protocol; this is not closed in v2.
 - **On-chain consumers.** Deferred to v2.5. RISC Zero stays in `risc0_dev_mode: 1` (fake-prove the FHE tally, real FHE). No EVM-verifiable proofs from the committee. If a v2 RP needs on-chain consumption, the v2.5 follow-up adds Boundless integration.
 - **SSO across RPs at the IdP layer.** Structurally impossible by design — same as 5a's non-goal. Operators wanting SSO across their RPs do it client-side (shared cookie domain).
-- **Per-login fresh-stranger semantics within the same RP** *as a fixed property*. v2 ships per-login re-blinding by default; an RP can opt out via config to receive a stable `pairwise_sub` (the committee gives them a deterministic re-blinding salt). The choice is the RP's.
+- **Per-login fresh-stranger semantics within the same RP.** v2 ships **stable `pairwise_sub` per-(account, RP)** by default — same behavior as 2a/5a from the RP's perspective. The committee re-blinds deterministically using a per-(account_id, client_id) salt. Per-login fresh re-blinding is deferred to v2.5 (RP opt-in via config). Rationale: drop-in OIDC parity with existing RPs, hot-path latency budget, and the fresh-re-blind property is RP-cookie-defeated for most consumers anyway.
 - **Backward compatibility for pre-v2 accounts.** Hard fork at cut-over (pre-launch — no production accounts exist). The pre-v2 `accounts` / `pairwise` / `consents` rows are derived from 2a/3a/5a global or per-RP nullifiers; v2's account_id space is committee-emitted and not reconcilable without re-enrolling each user via the FHE registry. We accept the truncate.
 - **5a's `enrolled_secret` model.** Omitted; see §Goal.
 - **Standalone deployment of the FHE substrate.** v2 vendors a pinned fork of `gnosisguild/enclave`; the FHE primitives are not re-implemented.
@@ -75,9 +75,9 @@ where `H_to_curve` is a hash-to-curve operation onto the FHE plaintext ring (per
 
 - **Uniqueness check (enrollment):** given a fresh ciphertext `c_new`, compute `is_dup = OR over all registry rows c_i: c_new == c_i` under FHE. Threshold-decrypt `is_dup` (single bit). If 0, insert `c_new` and mint a fresh `account_id`. If 1, return "already enrolled, account_id = (the matching row's id)".
 - **Account lookup (login):** given a fresh ciphertext `c_login`, locate the matching registry row under FHE. Threshold-decrypt the `account_id`. Threshold-re-blind a `pairwise_sub` keyed on `(account_id, client_id, session_nonce)`. Return both.
-- **Per-RP re-blinding:** the committee holds a per-(account_id, client_id) deterministic salt (or a per-session random salt depending on the RP's stable-pairwise-sub config flag). Threshold-applies the salt to produce the `pairwise_sub` returned to the IdP.
+- **Per-RP re-blinding (v2 default):** the committee holds a per-(account_id, client_id) **deterministic** salt. Threshold-applies the salt to produce a **stable** `pairwise_sub` returned to the IdP — same `pairwise_sub` for the same (account, RP) on every login. (Per-login fresh re-blinding is a v2.5 follow-up; the salt-generation step is in place to allow swapping in a random salt without protocol changes.)
 
-**Latency budget:** target p50 < 500ms per login round-trip. p99 < 2s. Per `fhe-ops`'s benchmarks (pending).
+**Latency budget:** **p50 ~ 2-3s per login round-trip** on the POC topology (3-of-5 self-hosted, EU-only regions, `performance-2x` Fly machines), dominated by the `bb prove` step in the threshold-BFV proof generation. p99 acceptably under 5s. This is a UX cliff relative to 2a/5a's sub-second login; the citizen-side flow adds a "verifying with privacy committee..." progress indicator to set expectation. **Source:** `fhe-ops`'s Phase 0 recon §1 (desk estimate; production-stage probe runs in Phase 2 Task 1).
 
 **Availability target (POC):** 99.5% — allows ~3.5 hours/month downtime, acceptable for R&D. Production target is a separate spec.
 
@@ -132,7 +132,7 @@ The `eidas-qes-personhood` ACR from 3a is removed (already noted in 5a; same her
 
 - **Longfellow QES validation:** 100% reused from 5a. The internal invariants 1-12 are unchanged; only the output emitted by the circuit changes from `enroll_nullifier` to `tax_id_commitment`.
 - **Enclave/Interfold ciphernode infra:** vendored fork at pinned commit. Lives in `vendor/enclave/` in the workspace. Quarterly rebase ceremony.
-- **`apps/web`:** loads the v17 circuit asset (single asset; v16, v18, v19, 3a-privacy assets all deleted). Adds a "talking to the committee" loading state during enrollment + login. The `#siwq-oidc-context` island gains a `committee_pubkey` field alongside `client_context`.
+- **`apps/web`:** loads the v17 circuit asset (single asset; v16, v18, v19, 3a-privacy assets all deleted). Adds a "verifying with privacy committee..." progress indicator with explicit time-to-completion messaging (the FHE round-trip is the single longest user-visible step in the flow at ~2-3s; the UX must set expectation rather than show a generic spinner). The `#siwq-oidc-context` island gains a `committee_pubkey` field alongside `client_context`.
 - **`apps/dashboard`:** 3a `mode` selector removed. New "committee status" panel showing per-node health, committee public key fingerprint, last successful FHE round.
 - **`apps/api/src/oidc/`:** `/authorize/verify` gains the committee RPC step between proof-verify and account-resolution. The four-way `(mode × require_adulthood)` switch collapses to a single path (no `mode`, no `adulthood` for v2 — the v18/v19 adult circuits are deleted; 3b is deferred and re-introduced as a separate v3 spec).
 
@@ -163,7 +163,7 @@ Changes to the inline migration array:
 - A single circuit asset (v17) ships; v16, v18 (3b regular+adult), v19 (3b privacy+adult), and the 3a privacy asset are all deleted.
 - A v17 `/authorize` login: proof verifies; committee returns unique=true on first run; `accounts` row created with committee-emitted `account_id`; `pairwise` row minted with committee-derived `pairwise_sub`; consent flow as 2b; ID token has `acr = eidas-qes`, `amr = ["qes", "zkp", "fhe"]`, and a `sub` matching the `pairwise_sub`.
 - The **same human at two different RPs** produces two distinct `pairwise_sub`s (committee threshold-re-blinds per (account_id, client_id)) but the same underlying `account_id` (committee FHE-recognizes the duplicate tax_id_commitment). Verified by an integration test.
-- The **same human at the same RP twice** produces stable `pairwise_sub` by default (committee uses a per-(account_id, client_id) deterministic re-blinding salt). RP can opt in to per-login fresh `pairwise_sub` via config.
+- The **same human at the same RP twice** produces stable `pairwise_sub` (committee uses a per-(account_id, client_id) deterministic salt). RP opt-in for per-login fresh `pairwise_sub` is deferred to v2.5.
 - **Cross-cert-renewal Sybil resistance:** the same `tax_id` under a freshly issued QES cert (e.g., the citizen renews their Diia cert mid-year) resolves to the same `account_id`. Verified by a new integration test using two distinct QES certs with the same underlying `tax_id`.
 - A proof with `client_context` mismatching the live `client_id` → `access_denied`. Negative test.
 - A pre-v2 blob (v16/v18/v19/3a-privacy) submitted post-cutover → `access_denied`. Negative test.
@@ -179,7 +179,7 @@ Changes to the inline migration array:
 
 After v2:
 
-> The IdP cannot correlate the same human across RPs and **does not see the raw `tax_id` at any point**. Per-RP Sybil resistance is preserved — the same QES holder at the same RP always resolves to the same `pairwise_sub` (RP-default; opt-in to per-login fresh `pairwise_sub` available). The same QES holder at different RPs resolves to the same `account_id` (committee-side) but to distinct `pairwise_sub`s (IdP-side, threshold-re-blinded). The IdP cannot link `pairwise_sub_A` at RP-A to `pairwise_sub_B` at RP-B without coordinating with the committee, which it cannot do unilaterally — the committee returns `pairwise_sub`s but never `account_id`s when serving login requests from a specific RP. Cross-cert-renewal is invisible: the same `tax_id` under a new cert resolves to the same `account_id`.
+> The IdP cannot correlate the same human across RPs and **does not see the raw `tax_id` at any point**. Per-RP Sybil resistance is preserved — the same QES holder at the same RP always resolves to the same `pairwise_sub` (stable, same as 2a). Per-login unlinkability within the same RP is *not* claimed in v2 — that's a v2.5 follow-up. The same QES holder at different RPs resolves to the same `account_id` (committee-side) but to distinct `pairwise_sub`s (IdP-side, threshold-re-blinded). The IdP cannot link `pairwise_sub_A` at RP-A to `pairwise_sub_B` at RP-B without coordinating with the committee, which it cannot do unilaterally — the committee returns `pairwise_sub`s but never `account_id`s when serving login requests from a specific RP. Cross-cert-renewal is invisible: the same `tax_id` under a new cert resolves to the same `account_id`.
 >
 > What is **not** claimed:
 > - **Coercion resistance.** A coercer with the citizen's QES can re-run the prove flow + replay the committee RPC and observe whether the result is "enrolled" or "fresh". This is JCJ territory and is the explicit scope of v3.
@@ -209,6 +209,7 @@ Six streams under the orchestrator:
 - **3a / 3b / 5a code deletion.** Items 9 (3a hygiene) from the existing 5a follow-ups doc carries forward; v2 deletes more (v18/v19 adult), so the deletion scope is wider.
 - **JCJ coercion resistance (v3).** Future spec. Adds fake-credentials prover branch + committee-side filtering. The v2 architecture is designed not to preclude JCJ — adding it is a witness-derivation change (the citizen-side prover can emit a fake-credential flag) plus committee-side logic. Same composability promise as 5a's §"CRISP v2 composition" made; v3 inherits it.
 - **On-chain consumers (v2.5).** Future spec. Adds RISC Zero out of dev-mode + Boundless integration. Required only when a real on-chain RP appears.
+- **Per-login re-blinding (v2.5 follow-up).** Adds RP-opt-in fresh `pairwise_sub` per login via a per-session committee-side random salt. Requires extra committee FHE work per login; defer until POC committee cost is measured in production. The committee-side salt-generation pathway is already in place in v2 (it just always returns the deterministic salt); v2.5 makes it a config branch.
 - **Multi-org committee (production trust).** Operational project; not a spec deliverable. Tracked under §Trust posture.
 - **Quarterly Enclave rebase cadence.** First rebase ~3 months after v2 ships. Process doc to be written (`docs/superpowers/runbooks/enclave-rebase.md`).
 - **SMTP-backed magic-link email** (carry-over from 4c follow-ups item 12). Independent of v2 design; tracked separately.
