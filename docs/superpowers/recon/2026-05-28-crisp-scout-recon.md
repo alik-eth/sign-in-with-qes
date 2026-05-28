@@ -109,3 +109,122 @@ sortition / bonding stack. The CRISP example is a *thin* (~6k Rust + ~7k TS +
 is closer to `templates/default/` than to `examples/CRISP/` — and the
 sortition/bonding economics in `packages/enclave-contracts/` are on-chain and
 non-trivial.
+
+---
+
+## 3. Circuit interface comparison
+
+### 3.1 CRISP submission proof (Noir) — `examples/CRISP/circuits/bin/crisp/src/main.nr`
+
+The CRISP submission circuit takes 18 typed Noir inputs (see source for full
+list). Public vs private:
+
+**Public inputs:**
+- `prev_ct_commitment: Field` — commitment to the previous ciphertext in this slot (for receipt-freeness).
+- `merkle_root: Field` — the on-chain eligibility tree root (Poseidon hashes of `(address, balance)` leaves).
+- `slot_address: Field` — the Ethereum address whose slot this ciphertext occupies.
+- `is_first_vote: bool` — flag controlling the prev-ct branch.
+- `num_options: u32` — ballot space cardinality.
+
+**Private inputs:**
+- `prev_ct0is, prev_ct1is, sum_ct0is, sum_ct1is, sum_r0is, sum_r1is, ct0is, ct1is, k1` — BFV polynomial witnesses (`[Polynomial<N>; L]` arrays for the BFV degree `N` and modulus chain depth `L`).
+- `public_key_x, public_key_y, signature, hashed_message` — secp256k1 ECDSA witness for the voter's Ethereum keypair.
+- `merkle_proof_length, merkle_proof_indices, merkle_proof_siblings` — 20-deep Merkle path.
+- `balance: Field` — the voter's token balance (also bound into the leaf).
+- `is_mask_vote: bool` — branch flag.
+
+**Outputs (`pub` return tuple `(Field, Field, Field)`):**
+- `(ct_or_sum_commitment, ct_commitment, k1_commitment)` — two ciphertext commitments + the plaintext-coefficient commitment, all bound into the on-chain receipt.
+
+**What the circuit asserts:**
+1. Merkle membership of `(slot_address, balance)` in the eligibility tree.
+2. *Either* (real-vote branch): valid BFV coefficient range vs. balance, valid ECDSA signature, address derived from the public key equals `slot_address`. *Or* (mask-vote branch): coefficients are all zero; if not first vote, prev-ct commitment matches and BFV ciphertext-addition `prev + 0 = sum` is consistent.
+
+**Key observation:** *eligibility is "token-holder Merkle tree of pre-registered
+Ethereum addresses"*. There is no notion of an external identity attestation
+(QES, eID, CMS-signed declaration). The circuit assumes the eligibility tree
+was built off-circuit by a trusted process (governance / contract).
+
+### 3.2 Longfellow v16 proof (existing siwq) — `crates/longfellow/src/p7s_zk/`
+
+**Public inputs (the 165-byte v16 blob; layout from `layout.rs`, `parser.rs`, `public_inputs.rs`):**
+- `schema_version: u32 = 16` (4 bytes)
+- `context_hash: [u8; 32]` — `SHA-256(context_bytes)` from invariant 9 (binds the live session via the QES-signed `signedAttrs.messageDigest`).
+- `nonce: [u8; 32]` — freshness nonce.
+- `enroll_nullifier: [u8; 32]` — invariant 12.b output, `SHA-256(0x02 || stable_id || ENROLL_DOMAIN_SEP)` over the X.520 `serialNumber` bytes.
+- `issuer_pk: [u8; 65]` — SEC1 uncompressed point of the QTSP intermediate the cert chain validates under (invariant from v14 off-circuit-anchor redesign).
+
+**Private witness inputs (orders of magnitude more bytes — full CMS+cert chain):**
+- Signer certificate (DER), parsed: `serialNumber` (X.520 stable ID), `issuer`, `subjectPublicKeyInfo` (P-256 point), validity window.
+- Issuer certificate(s) — full ECDSA-P-256 chain to a trusted QTSP intermediate / root.
+- CMS structure: `signedAttrs`, `messageDigest`, signature value, signature over the live nonce-derived context.
+- SHA-256 witnesses for: cert-chain TBSCertificate hashes, `signedAttrs` hash, `enroll_nullifier` preimage.
+- ECDSA witnesses for the chain (issuer signs subject) and for the citizen's QES signature over `signedAttrs`.
+
+**Output:** `enroll_nullifier` (32 B, public) + `issuer_pk` (65 B, public). All other invariants are assertions (no further public outputs).
+
+**What the circuit asserts (12 invariants):**
+1-7: Cert chain shape (validity, OIDs, key algorithm, `issuer == signer.issuer`, ECDSA chain verification).
+8: Issuer's `subjectPublicKeyInfo` equals public `issuer_pk`.
+9: `context_hash == SHA-256(context_bytes)` and `signedAttrs.messageDigest == context_hash`.
+10: Citizen ECDSA over `signedAttrs` verifies under the signer cert's pub key.
+11: Signer cert is within validity window relative to `nonce`-encoded time.
+12.a: ETSI natural-person prefix on `serialNumber` (`[A-Z]{5}-`).
+12.b: `enroll_nullifier` = SHA-256 of domain-separated `serialNumber` bytes.
+
+### 3.3 5a v17 spec (proposed) — additive delta over v16
+
+- **Adds 32 B public input** `client_context = SHA-256("siwq-client-v1" || client_id)`.
+- **Modifies invariant 12.b** so `enroll_nullifier = SHA-256("siwq-v17" || tax_id_bytes || client_context)` (new domain tag, fold `client_context` in).
+- **New blob layout (197 B):** `4 schema(17) | 32 context_hash | 32 nonce | 65 issuer_pk | 32 client_context | 32 enroll_nullifier`.
+- **All other invariants byte-identical to v16.** No new private witnesses.
+
+### 3.4 Pivot implication
+
+**CRISP's circuit interface is structurally incompatible with replacing
+Longfellow's.** Concretely:
+
+1. **Eligibility predicate.** CRISP's eligibility is *Merkle-tree membership of
+   a pre-registered Ethereum address with a balance*. Longfellow's eligibility
+   is *"I hold a CMS-signed QES with an ETSI-natural-person serialNumber
+   chaining to a trusted QTSP intermediate"*. To pivot, we either:
+   (a) keep Longfellow as-is and bolt CRISP's BFV-encryption/threshold layer
+       on top (composition — exactly what 5a's §"CRISP v2 composition"
+       describes); **or**
+   (b) port the entire QES verification (ECDSA chain, CMS parsing, X.509
+       structural invariants, sha-256 witness chain) into Noir as a
+       replacement for CRISP's Merkle eligibility check. That is a ~10-20k
+       line Noir rewrite of work that's already done in Longfellow.
+
+2. **Curve.** CRISP's ECDSA is over secp256k1 (Ethereum keys). Longfellow's
+   QES chain is P-256. Different field, different witness shape. No drop-in.
+
+3. **No notion of nullifier in CRISP.** CRISP's submission outputs are
+   `(ct_commitment, k1_commitment)` — commitments to encrypted ciphertexts,
+   not deterministic account anchors. Sybil resistance in CRISP comes from
+   "one address = one slot in the eligibility tree" (off-chain governance
+   builds the tree). There is no `enroll_nullifier` equivalent in CRISP's
+   public surface. siwq's whole account model (`enroll_nullifier → account_key
+   → pairwise_sub`) has no direct counterpart.
+
+4. **FHE substrate is the actual value.** What CRISP/Interfold offers that
+   siwq doesn't have is the *threshold-FHE substrate* (BFV polynomials,
+   DKG, ciphernode threshold decryption, RISC-Zero tally-correctness
+   wrapper). That substrate is reusable as a `tax_id → enrollment-secret`
+   blinding service. But that's exactly the v2-composition picture in the 5a
+   spec — Longfellow stays as the eligibility gate; FHE is bolted on for
+   blinding.
+
+5. **5a spec's claim of "interface invariance for v2" is corroborated.** The
+   spec asserts that v2 keeps the 197-byte blob layout and just swaps the
+   nullifier pre-image (`tax_id_bytes → enrolled_secret`). This is consistent
+   with CRISP's actual architecture: the FHE-checked enrollment runs *out of
+   band* (per-citizen, one-time, against the ciphernode committee), produces
+   a commitment, and the *login* circuit then operates on that commitment. No
+   change to Longfellow's CMS/X.509 invariants is required.
+
+**Conclusion for §3:** The pivot story isn't "fork CRISP and ship it" — it's
+"compose Longfellow (eligibility) with Interfold's FHE substrate (blinding)".
+The 5a spec already names this. The pivot question is therefore **timing**, not
+**architecture**: should we ship 5a's nullifier-folding step now (Path A) or
+wait until the Interfold-backed composition is also ready (Path B)?
