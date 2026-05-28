@@ -81,7 +81,7 @@ pub fn smoke_test(raw_circuit: &[u8]) -> Result<()> {
         .verify(PUBLIC_BLOB, &proof)
         .context("verify proof against regenerated circuit")?;
     let parsed = parse_public_blob(PUBLIC_BLOB).context("parse public blob")?;
-    if extracted.tax_id_commitment != parsed.tax_id_commitment
+    if extracted.tax_id_ct_digest != parsed.tax_id_ct_digest
         || extracted.issuer_pk != parsed.issuer_pk
     {
         return Err(anyhow!(

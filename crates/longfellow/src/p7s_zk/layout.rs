@@ -10,14 +10,19 @@
 //! pre-compiled circuit. Treat as a frozen ABI surface.
 
 /// Wire-format schema version baked into both blobs. v17 (CRISP/FHE
-/// eligibility) is a hard fork over v16: the 32-byte `enroll_nullifier`
-/// public output is repurposed as a `tax_id_commitment` (the FHE
-/// committee's enrollment-registry input), and the public-blob byte
-/// order is reshuffled to put `issuer_pk` before the commitment so the
-/// blob length stays 165 B and the spec layout
-/// `4 | 32 ctx | 32 nonce | 65 issuer_pk | 32 tax_id_commitment`
-/// matches §"Public blob layout (165 B, v17)". Hard fork — v16 and
-/// v17 blobs are mutually rejected at the parser version gate.
+/// eligibility, CRISP-canonical encryption boundary) is a hard fork
+/// over v16: the 32-byte `enroll_nullifier` public output is repurposed
+/// as a `tax_id_ct_digest` (the SHA-256 commitment to the BFV
+/// ciphertext of `H(tax_id)` produced browser-side under the
+/// ciphernode committee's public key); the public-blob byte order is
+/// reshuffled to put `issuer_pk` before the digest; and a
+/// 362,526-byte `tax_id_ciphertext` tail is appended **out-of-circuit**
+/// (the proof binds it by digest equality). Spec layout:
+/// `4 | 32 ctx | 32 nonce | 65 issuer_pk | 32 tax_id_ct_digest | N tax_id_ciphertext`
+/// (165 B header + 362_526 B tail = 362_691 B total). Hard fork — v16
+/// and v17 blobs are mutually rejected at the parser version gate.
+/// See `docs/superpowers/specs/2026-05-28-v2-fhe-eligibility-design.md`
+/// §"Public blob layout (165 B header + N B BFV ciphertext tail, v17)".
 pub const BLOB_SCHEMA_VERSION: u32 = 17;
 
 // ---- signed_content / context bounds ----
@@ -97,22 +102,46 @@ pub const SUBJECT_SN_ANCHOR_LEN: usize = 9;
 /// actual value length `L`, which lives in anchor byte 8.
 pub const SUBJECT_SN_WINDOW_LEN: usize = SUBJECT_SN_ANCHOR_LEN + STABLE_ID_MAX_LEN;
 
-// ---- v17 commitment output ----
+// ---- v17 commitment output + ciphertext tail ----
 
-/// v17 `tax_id_commitment` public-output length, in bytes. Same 32-byte
+/// v17 `tax_id_ct_digest` public-output length, in bytes. Same 32-byte
 /// slot v16's `enroll_nullifier` occupied — the in-circuit wire region
 /// (a 256-wire `push_target_be` block) is unchanged; only the meaning
-/// of the bytes flips from "per-RP-tagged nullifier" to "FHE-eligibility
-/// commitment to `H(tax_id)`". See spec §"`tax_id_commitment`
-/// construction" for the (CRISP/Enclave-defined) hash-to-curve shape
-/// that Task 2 / Task 4 will bake into the C++ circuit and host emitter.
-pub const TAX_ID_COMMITMENT_LEN: usize = 32;
+/// of the bytes flips from "per-RP-tagged nullifier" to "SHA-256
+/// commitment to the BFV ciphertext of `H(tax_id)`". See spec
+/// §"`tax_id_ciphertext` construction" — Task 2 bakes the in-circuit
+/// SHA-256-of-ciphertext check into the C++ circuit, Task 5 ships
+/// real KAT fixtures.
+pub const TAX_ID_CT_DIGEST_LEN: usize = 32;
+
+/// v17 `tax_id_ciphertext` tail length, in bytes. Pinned by `fhe-ops`
+/// Task 3 for Enclave's `SecureThreshold8192` parameter set (BFV poly
+/// degree 8192, plaintext modulus `t = 2^17`, 6-moduli ciphertext
+/// modulus). Deterministic in BFV params; verified by `fhe-ops`'s
+/// vendored Enclave wasm shim. Tail rides **out-of-circuit**: the
+/// proof binds it by digest equality (`tax_id_ct_digest =
+/// SHA-256(tax_id_ciphertext)`).
+pub const TAX_ID_CIPHERTEXT_LEN: usize = 362_526;
+
+/// v17 public-blob **header** length: the in-circuit prefix the
+/// Longfellow circuit consumes. `4 schema | 32 context_hash |
+/// 32 nonce | 65 issuer_pk | 32 tax_id_ct_digest` = 165 B.
+pub const PUBLIC_BLOB_HEADER_LEN: usize = 4 + 32 + NONCE_BYTES + PK_BYTES + TAX_ID_CT_DIGEST_LEN;
+
+/// v17 public-blob **total** length on the wire: 165 B header +
+/// 362,526 B BFV ciphertext tail = 362,691 B (~354 KiB).
+pub const PUBLIC_BLOB_LEN: usize = PUBLIC_BLOB_HEADER_LEN + TAX_ID_CIPHERTEXT_LEN;
+
+/// v17 byte offset of the `tax_id_ct_digest` slot within the public
+/// blob (133 = 4 + 32 + 32 + 65). The ciphertext tail starts at
+/// `PUBLIC_BLOB_HEADER_LEN` (= 165).
+pub const TAX_ID_CT_DIGEST_OFFSET: usize = 4 + 32 + NONCE_BYTES + PK_BYTES;
 
 /// v16 compatibility alias — the in-circuit wire region still names its
-/// 256-wire push-target slot `enroll_nullifier` until Task 2 re-emits
-/// the C++ circuit. Rust mirrors should refer to [`TAX_ID_COMMITMENT_LEN`].
-#[deprecated(note = "use TAX_ID_COMMITMENT_LEN; removed once Task 2 renames the wire region")]
-pub const ENROLL_NULLIFIER_LEN: usize = TAX_ID_COMMITMENT_LEN;
+/// 256-wire push-target slot `enroll_nullifier` until Task 2 renames
+/// it. Rust mirrors should refer to [`TAX_ID_CT_DIGEST_LEN`].
+#[deprecated(note = "use TAX_ID_CT_DIGEST_LEN; removed once Task 2 renames the wire region")]
+pub const ENROLL_NULLIFIER_LEN: usize = TAX_ID_CT_DIGEST_LEN;
 
 // ---- declaration whitelist ----
 
@@ -311,10 +340,10 @@ pub(crate) fn fill_hash_public_pre_mac(view: &mut SplitHashStatement<'_>, pub_: 
     push_target_be(view.context_hash, &pub_.context_hash);
     push_bytes_lsb_first(view.nonce, &pub_.nonce);
     // v17: the 32-byte slot the wire layout still names `enroll_nullifier`
-    // now carries the `tax_id_commitment` value. Wire-region rename is
-    // Task 2 (C++ circuit edit + regen); the host-side semantics flip
-    // here.
-    push_target_be(view.enroll_nullifier, &pub_.tax_id_commitment);
+    // now carries the `tax_id_ct_digest` value (SHA-256 of the BFV
+    // `tax_id_ciphertext` tail). Wire-region rename is Task 2 (C++
+    // circuit edit + regen); the host-side semantics flip here.
+    push_target_be(view.enroll_nullifier, &pub_.tax_id_ct_digest);
 }
 
 /// Fill the const-1 + issuer-pubkey region of a sig-circuit
@@ -494,7 +523,8 @@ mod tests {
             context_hash: [0xAB; 32],
             nonce: [0xCD; NONCE_BYTES],
             issuer_pk,
-            tax_id_commitment: [0x33; TAX_ID_COMMITMENT_LEN],
+            tax_id_ct_digest: [0x33; TAX_ID_CT_DIGEST_LEN],
+            tax_id_ciphertext: alloc::vec::Vec::new(),
         }
     }
 

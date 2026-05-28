@@ -89,8 +89,8 @@ fn p7s_v12_round_trip() {
     // 3. Cross-check public outputs against parsed public blob.
     let parsed = parse_public_blob(PUBLIC_BLOB).expect("parse public blob");
     assert_eq!(
-        extracted.tax_id_commitment, parsed.tax_id_commitment,
-        "tax_id_commitment match"
+        extracted.tax_id_ct_digest, parsed.tax_id_ct_digest,
+        "tax_id_ct_digest match"
     );
     assert_eq!(
         extracted.issuer_pk, parsed.issuer_pk,

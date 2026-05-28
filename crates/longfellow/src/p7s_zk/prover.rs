@@ -383,17 +383,25 @@ fn reverse_to_le(be: &[u8; 32]) -> [u8; 32] {
 }
 
 /// Outputs extracted from a verified p7s proof. Mirrors the public
-/// outputs the C++ `p7s_zk.cc:verify` returns. v17 (CRISP/FHE
-/// eligibility) repurposes the 32-byte `enroll_nullifier` slot as
-/// `tax_id_commitment` — the FHE-eligibility commitment to `H(tax_id)`
-/// the ciphernode committee re-checks against its enrollment registry.
+/// outputs the C++ `p7s_zk.cc:verify` returns. v17 (CRISP-canonical
+/// FHE eligibility) repurposes the 32-byte `enroll_nullifier` slot as
+/// `tax_id_ct_digest` — a SHA-256 commitment to the BFV ciphertext of
+/// `H(tax_id)` produced browser-side under the ciphernode committee's
+/// public key. The ciphertext itself rides in the public blob's tail
+/// (out-of-circuit) and is returned alongside the digest for relay to
+/// the committee.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct P7sV12PublicOutputs {
-    /// v17 invariant 12 — FHE-eligibility commitment to `H(tax_id)`,
-    /// 32 bytes. Deterministic in the holder's tax-ID; carries no
-    /// information distinguishable from random absent the committee's
-    /// threshold-shared FHE secret key.
-    pub tax_id_commitment: [u8; 32],
+    /// v17 invariant 12 — `SHA-256(tax_id_ciphertext)`, 32 bytes.
+    /// Bound by the in-circuit SHA-256 check (Task 2). The IdP also
+    /// re-runs `verify_ciphertext_digest` against the appended tail
+    /// after `verify`.
+    pub tax_id_ct_digest: [u8; 32],
+    /// v17 out-of-circuit tail — the 362_526-byte BFV ciphertext of
+    /// `H(tax_id)` under the ciphernode committee's public key. The
+    /// IdP forwards these bytes verbatim to the committee's
+    /// enrollment-or-lookup RPC.
+    pub tax_id_ciphertext: alloc::vec::Vec<u8>,
     /// v14 (off-circuit anchor redesign) — issuer/root public key as a
     /// 65-byte SEC1 uncompressed point (`0x04 || X || Y`). The server
     /// checks it against its QTSP trusted list off-circuit.
@@ -403,7 +411,8 @@ pub struct P7sV12PublicOutputs {
 impl From<&ParsedPublic> for P7sV12PublicOutputs {
     fn from(p: &ParsedPublic) -> Self {
         Self {
-            tax_id_commitment: p.tax_id_commitment,
+            tax_id_ct_digest: p.tax_id_ct_digest,
+            tax_id_ciphertext: p.tax_id_ciphertext.clone(),
             issuer_pk: p.issuer_pk,
         }
     }

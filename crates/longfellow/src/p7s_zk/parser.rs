@@ -395,8 +395,20 @@ pub(crate) fn parse_witness_blob_with_version(
     })
 }
 
-/// Parse a v12 public blob. Returns `Err` for any malformed input —
-/// schema version, length, or out-of-range trust-anchor index.
+/// Parse a v17 public blob. Returns `Err` for any malformed input —
+/// schema version, length, malformed SEC1 issuer_pk tag, or
+/// `tax_id_ciphertext`-tail length mismatch.
+///
+/// v17 layout (362,691 B):
+/// `4 schema | 32 context_hash | 32 nonce | 65 issuer_pk |
+///  32 tax_id_ct_digest | 362_526 tax_id_ciphertext`.
+///
+/// The parser **does not** verify `tax_id_ct_digest ==
+/// SHA-256(tax_id_ciphertext)` — that lives in
+/// [`verify_ciphertext_digest`] so callers that already trust the
+/// digest (e.g. the prover) can skip the rehash. Server-side
+/// verifiers (e.g. `apps/api`) should call it immediately after
+/// `P7sZkVerifier::verify` succeeds.
 pub fn parse_public_blob(blob: &[u8]) -> Result<ParsedPublic, anyhow::Error> {
     if blob.is_empty() {
         return Err(anyhow!("empty public blob"));
@@ -415,11 +427,9 @@ pub fn parse_public_blob(blob: &[u8]) -> Result<ParsedPublic, anyhow::Error> {
     let context_hash = r.read_array::<32>().context("public: context_hash")?;
     let nonce = r.read_array::<NONCE_BYTES>().context("public: nonce")?;
 
-    // v17 layout: `issuer_pk` now precedes `tax_id_commitment` (was the
-    // other way around in v16's `enroll_nullifier`-then-`issuer_pk`).
-    // The 65-byte SEC1 uncompressed-point tag is asserted up front so a
-    // malformed blob fails here rather than at the sig-circuit field
-    // decode.
+    // v17 layout: `issuer_pk` precedes `tax_id_ct_digest`. The 65-byte
+    // SEC1 uncompressed-point tag is asserted up front so a malformed
+    // blob fails here rather than at the sig-circuit field decode.
     let issuer_pk = r.read_array::<PK_BYTES>().context("public: issuer_pk")?;
     if issuer_pk[0] != 0x04 {
         return Err(anyhow!(
@@ -428,9 +438,16 @@ pub fn parse_public_blob(blob: &[u8]) -> Result<ParsedPublic, anyhow::Error> {
         ));
     }
 
-    let tax_id_commitment = r
-        .read_array::<TAX_ID_COMMITMENT_LEN>()
-        .context("public: tax_id_commitment")?;
+    let tax_id_ct_digest = r
+        .read_array::<TAX_ID_CT_DIGEST_LEN>()
+        .context("public: tax_id_ct_digest")?;
+
+    // v17 ciphertext tail — exact-length fixed by the Enclave BFV
+    // parameter set (`SecureThreshold8192`). The proof binds the tail
+    // by digest equality (Task 2 in-circuit SHA-256); the
+    // length-exactness check here is the host-side guardrail.
+    let tax_id_ciphertext =
+        r.read_vec(TAX_ID_CIPHERTEXT_LEN).context("public: tax_id_ciphertext tail")?;
 
     if r.remaining() != 0 {
         return Err(anyhow!("public: {} trailing bytes after parse", r.remaining()));
@@ -440,6 +457,61 @@ pub fn parse_public_blob(blob: &[u8]) -> Result<ParsedPublic, anyhow::Error> {
         context_hash,
         nonce,
         issuer_pk,
-        tax_id_commitment,
+        tax_id_ct_digest,
+        tax_id_ciphertext,
     })
+}
+
+/// Verify that the v17 public blob's `tax_id_ciphertext` tail matches
+/// the in-circuit `tax_id_ct_digest` commitment.
+///
+/// **Server-side gate.** The Longfellow proof binds the 32-byte
+/// `tax_id_ct_digest` slot via the public input; on its own that does
+/// **not** constrain the appended ciphertext bytes. Callers that have
+/// just verified a proof (`P7sZkVerifier::verify` returned `Ok`)
+/// MUST call this immediately to close the binding before forwarding
+/// the ciphertext to the FHE committee. If this errors, the blob is
+/// malformed and the login attempt must be rejected.
+///
+/// Cheap: one SHA-256 over 362_526 bytes (microseconds in Rust).
+///
+/// # Errors
+/// Returns `Err` if the blob is too short for the v17 layout, if the
+/// embedded schema-version prefix is not `17`, or if the SHA-256 of
+/// the trailing 362_526 bytes does not match the in-header digest.
+pub fn verify_ciphertext_digest(public_blob: &[u8]) -> Result<(), anyhow::Error> {
+    use sha2::{Digest, Sha256};
+
+    if public_blob.len() != PUBLIC_BLOB_LEN {
+        return Err(anyhow!(
+            "public blob length {} != expected v17 length {} (165 B header + {} B ciphertext)",
+            public_blob.len(),
+            PUBLIC_BLOB_LEN,
+            TAX_ID_CIPHERTEXT_LEN
+        ));
+    }
+    // Belt-and-suspenders — the parser version-gate already checks
+    // this, but `verify_ciphertext_digest` is also reachable as a
+    // standalone helper, so we re-assert here.
+    let mut sv = [0u8; 4];
+    sv.copy_from_slice(&public_blob[0..4]);
+    let version = u32::from_le_bytes(sv);
+    if version != BLOB_SCHEMA_VERSION {
+        return Err(anyhow!(
+            "public blob schema version {} != expected v17 ({})",
+            version,
+            BLOB_SCHEMA_VERSION
+        ));
+    }
+
+    let digest_slot = &public_blob[TAX_ID_CT_DIGEST_OFFSET
+        ..TAX_ID_CT_DIGEST_OFFSET + TAX_ID_CT_DIGEST_LEN];
+    let tail = &public_blob[PUBLIC_BLOB_HEADER_LEN..];
+    let actual: [u8; 32] = Sha256::digest(tail).into();
+    if actual.as_slice() != digest_slot {
+        return Err(anyhow!(
+            "public blob digest-tail mismatch: SHA-256(tail) != tax_id_ct_digest"
+        ));
+    }
+    Ok(())
 }

@@ -36,13 +36,16 @@ const TRANSCRIPT_SEED: &[u8] = b"p7s-17-hash";
 /// Verifier-side mirror of the prover's `P7sV12PublicOutputs` struct.
 /// Duplicated under verifier-only builds so the verifier can return the
 /// extracted public outputs without depending on the prover module.
-/// v17 (CRISP/FHE eligibility) repurposes the 32-byte `enroll_nullifier`
-/// slot as `tax_id_commitment`.
+/// v17 (CRISP-canonical FHE eligibility) repurposes the 32-byte
+/// `enroll_nullifier` slot as `tax_id_ct_digest` — SHA-256 commitment
+/// to the BFV ciphertext appended in the public blob tail.
 #[cfg(not(feature = "prover"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct P7sV12PublicOutputs {
-    /// v17 invariant 12 — FHE-eligibility commitment to `H(tax_id)`.
-    pub tax_id_commitment: [u8; 32],
+    /// v17 invariant 12 — `SHA-256(tax_id_ciphertext)`.
+    pub tax_id_ct_digest: [u8; 32],
+    /// v17 out-of-circuit tail — 362_526-byte BFV ciphertext for relay.
+    pub tax_id_ciphertext: alloc::vec::Vec<u8>,
     /// v14 (off-circuit anchor redesign) — issuer/root public key as a
     /// 65-byte SEC1 uncompressed point (`0x04 || X || Y`).
     pub issuer_pk: [u8; 65],
@@ -52,7 +55,8 @@ pub struct P7sV12PublicOutputs {
 impl From<&ParsedPublic> for P7sV12PublicOutputs {
     fn from(p: &ParsedPublic) -> Self {
         Self {
-            tax_id_commitment: p.tax_id_commitment,
+            tax_id_ct_digest: p.tax_id_ct_digest,
+            tax_id_ciphertext: p.tax_id_ciphertext.clone(),
             issuer_pk: p.issuer_pk,
         }
     }

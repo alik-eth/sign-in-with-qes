@@ -296,62 +296,52 @@ fn v17_witness_blob_parses_via_p7s_zk_parser() {
 
 #[test]
 #[ignore = "committed fixture is still v16 byte order; Task 5 of the v2 \
-            circuits plan regenerates it as v17"]
+            circuits plan regenerates it as v17 (165 B header + \
+            362_526 B BFV ciphertext tail = 362_691 B total)"]
 fn v17_public_blob_parses_via_p7s_zk_parser() {
     let path = fixture_path("p7s/blobs/testanchor_a_public.bin");
     let bytes =
         std::fs::read(&path).unwrap_or_else(|e| panic!("read public blob {path:?}: {e}"));
     assert_eq!(
         bytes.len(),
-        165,
-        "v17 public blob is exactly 165 bytes (4 schema + 32 ctx_hash + 32 nonce + 65 issuer_pk + 32 tax_id_commitment)"
+        362_691,
+        "v17 public blob is 362_691 bytes (165 B header + 362_526 B BFV ciphertext tail)"
     );
 
     let parsed = parse_public_blob(&bytes)
         .unwrap_or_else(|e| panic!("v17 public blob must round-trip parse: {e}"));
 
     assert_eq!(parsed.issuer_pk[0], 0x04, "issuer_pk SEC1 tag");
-    // The public blob's tax_id_commitment is a 32-byte commitment to
-    // `H(tax_id)` — non-zero by virtue of the underlying hash's output
-    // distribution. Pin its non-zeroness as a sanity check.
+    // The public blob's tax_id_ct_digest is a 32-byte SHA-256 of the
+    // BFV ciphertext tail — non-zero by virtue of SHA-256's output
+    // distribution over any non-empty input. Pin its non-zeroness as
+    // a sanity check.
     assert_ne!(
-        parsed.tax_id_commitment,
+        parsed.tax_id_ct_digest,
         [0u8; 32],
-        "tax_id_commitment should not be all-zero"
+        "tax_id_ct_digest should not be all-zero"
+    );
+    assert_eq!(
+        parsed.tax_id_ciphertext.len(),
+        362_526,
+        "BFV ciphertext tail is the pinned `SecureThreshold8192` length"
     );
 }
 
 #[test]
 #[ignore = "committed fixture is still v16 byte order; Task 5 of the v2 \
-            circuits plan regenerates it as v17. Also: Task 4 swaps the \
-            placeholder enroll_nullifier_v13 derivation for the \
-            CRISP-defined hash_to_curve construction, at which point this \
-            SHA-256-based cross-check is replaced."]
-fn v17_blob_pair_cross_consistent() {
-    // Cross-check: while v17 ships, the `tax_id_commitment` slot is
-    // still computed via the placeholder
-    // `SHA-256(0x02 || stable_id || "zk-eidas-enroll!")` derivation
-    // (see `p7s::to_v17_blobs`); Task 4 swaps for hash_to_curve.
-    use sha2::{Digest, Sha256};
+            circuits plan regenerates it with real Enclave BFV bytes \
+            (CRISP-canonical) at which point this digest-equality check \
+            re-runs against actual ciphertext bytes."]
+fn v17_blob_digest_matches_tail() {
+    // Cross-check: the in-circuit `tax_id_ct_digest` slot equals
+    // SHA-256 of the appended ciphertext tail. This is the same check
+    // `verify_ciphertext_digest` performs server-side after `verify`.
+    use longfellow::p7s_zk::verify_ciphertext_digest;
 
-    let wit = std::fs::read(fixture_path("p7s/blobs/testanchor_a_witness.bin")).unwrap();
     let pub_ = std::fs::read(fixture_path("p7s/blobs/testanchor_a_public.bin")).unwrap();
-
-    let parsed_w = parse_witness_blob(&wit).unwrap();
-    let parsed_p = parse_public_blob(&pub_).unwrap();
-
-    let off = parsed_w.subject_sn_offset_in_tbs as usize;
-    let l = parsed_w.cert_tbs[off + 8] as usize;
-    let stable_id = &parsed_w.cert_tbs[off + 9..off + 9 + l];
-
-    let mut hasher = Sha256::new();
-    hasher.update([0x02u8]);
-    hasher.update(stable_id);
-    hasher.update(b"zk-eidas-enroll!");
-    let expected_commitment: [u8; 32] = hasher.finalize().into();
-    assert_eq!(
-        parsed_p.tax_id_commitment, expected_commitment,
-        "tax_id_commitment must equal the placeholder derivation until Task 4"
+    verify_ciphertext_digest(&pub_).expect(
+        "v17 public blob must satisfy tax_id_ct_digest == SHA-256(tax_id_ciphertext tail)",
     );
 }
 

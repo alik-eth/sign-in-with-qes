@@ -28,7 +28,10 @@
 //! (`gen_anchor_a_fixture`, `gen_second_issuer_fixture`) — running either
 //! twice yields byte-identical output.
 
-use p7s::{build_witness, host_verify, to_v17_blobs, PUBLIC_BLOB_LEN};
+use p7s::{
+    build_witness, host_verify, to_v17_blobs, PUBLIC_BLOB_HEADER_LEN, PUBLIC_BLOB_LEN,
+    TAX_ID_CIPHERTEXT_LEN,
+};
 
 /// Canonical TestAnchorA v12 fixture (`gen_anchor_a_fixture`).
 const FIXTURE_ANCHOR_A: &[u8] =
@@ -37,6 +40,13 @@ const FIXTURE_ANCHOR_A: &[u8] =
 /// Second, distinct issuer — TestIssuerB (`gen_second_issuer_fixture`).
 const FIXTURE_ISSUER_B: &[u8] =
     include_bytes!("../fixtures/testissuer-b-binding.qkb.p7s");
+
+/// Dummy BFV ciphertext shape — zero bytes of the pinned length. v17
+/// blob serialization doesn't constrain ciphertext contents (only
+/// length); the digest is `SHA-256` of whatever bytes we pass. Real
+/// BFV bytes arrive via the Enclave wasm shim in production; this is
+/// the off-circuit-byte-shape regression here.
+const DUMMY_CIPHERTEXT: &[u8] = &[0u8; TAX_ID_CIPHERTEXT_LEN];
 
 #[test]
 fn second_issuer_fixture_parses_and_host_verifies() {
@@ -76,18 +86,23 @@ fn second_issuer_pk_differs_from_test_anchor_a() {
 #[test]
 fn second_issuer_pk_round_trips_through_v17_public_blob() {
     let witness = build_witness(FIXTURE_ISSUER_B, b"0x").unwrap();
-    let (_witness_blob, public_blob) =
-        to_v17_blobs(&witness).expect("to_v17_blobs must serialize the second-issuer witness");
+    let (_witness_blob, public_blob) = to_v17_blobs(&witness, DUMMY_CIPHERTEXT)
+        .expect("to_v17_blobs must serialize the second-issuer witness");
     assert_eq!(
         public_blob.len(),
         PUBLIC_BLOB_LEN,
-        "v17 public blob is exactly {PUBLIC_BLOB_LEN} bytes",
+        "v17 public blob is exactly {PUBLIC_BLOB_LEN} bytes (165 B header + 362_526 B BFV tail)",
+    );
+    assert_eq!(
+        PUBLIC_BLOB_HEADER_LEN, 165,
+        "v17 header length is the in-circuit 165 B prefix",
     );
 
     // v17 layout: issuer_pk occupies bytes 68..133 (after schema +
-    // context_hash + nonce; before the trailing 32-byte
-    // tax_id_commitment). The exact bytes `apps/api` reads back from
-    // a verified proof and checks against the EU trusted list.
+    // context_hash + nonce; before the 32-byte tax_id_ct_digest and
+    // the 362_526-byte ciphertext tail). The exact bytes `apps/api`
+    // reads back from a verified proof and checks against the EU
+    // trusted list.
     let issuer_pk_off = 4 + 32 + 32;
     let emitted = &public_blob[issuer_pk_off..issuer_pk_off + 65];
     assert_eq!(

@@ -55,7 +55,7 @@ pub mod witness;
 pub(crate) mod witness_fill;
 
 pub use params::{P7S_NREQ, P7S_RATE_INV, default_ligero_params_for_circuit};
-pub use parser::{parse_public_blob, parse_witness_blob};
+pub use parser::{parse_public_blob, parse_witness_blob, verify_ciphertext_digest};
 #[cfg(feature = "prover")]
 pub use prover::{P7sV12PublicOutputs, P7sZkProver};
 pub use public_inputs::ParsedPublic;

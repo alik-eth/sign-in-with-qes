@@ -3,42 +3,42 @@
 //! Inverse of the Longfellow prover's
 //! `p7s_zk::parser::{parse_witness_blob, parse_public_blob}`. Converts
 //! the offsets-based [`P7sWitness`] produced by [`crate::build_witness`]
-//! into the two flat, schema-versioned byte buffers the Longfellow p7s
-//! prover consumes:
+//! plus a caller-supplied BFV `tax_id_ciphertext` into the two flat,
+//! schema-versioned byte buffers the Longfellow p7s prover consumes:
 //!
 //!   * the **witness blob** — the private input (raw `signed_content`,
 //!     `cert_tbs`, `signedAttrs`, the two ECDSA `(r, s)` pairs, and
-//!     every byte offset the circuit's structural parser walks);
+//!     every byte offset the circuit's structural parser walks). v17
+//!     is byte-identical to v16: only public outputs flipped.
 //!   * the **public blob** — the statement the verifier checks the
-//!     proof against. v17 layout:
+//!     proof against. v17 (CRISP-canonical) layout:
 //!     `4 schema | 32 context_hash | 32 nonce | 65 issuer_pk |
-//!      32 tax_id_commitment`.
+//!      32 tax_id_ct_digest | 362_526 tax_id_ciphertext` = 362_691 B.
 //!
-//! v17 (CRISP/FHE eligibility — supersedes v16): the 32-byte
+//! v17 (CRISP-canonical FHE eligibility — supersedes v16): the 32-byte
 //! `enroll_nullifier` public-output slot is repurposed as
-//! `tax_id_commitment`, and `issuer_pk` moves ahead of the commitment
-//! to match the v2 spec's durable layout. The 165 B total is unchanged.
+//! `tax_id_ct_digest` — `SHA-256(tax_id_ciphertext)` where the
+//! ciphertext is the browser-produced BFV encryption of `H(tax_id)`
+//! under the ciphernode committee's public key. The ciphertext itself
+//! is appended out-of-circuit as a tail; the proof binds it by digest
+//! equality (Task 2 bakes the in-circuit SHA-256 over the tail).
 //!
-//! The wire layout is a **frozen ABI** baked into the pre-compiled p7s
-//! circuit. Every constant below mirrors `longfellow`'s
-//! `p7s_zk::layout`; the host-side `tax_id_commitment` is currently
-//! computed as a placeholder via `outputs::enroll_nullifier_v13` —
-//! Task 4 of the circuits v2 plan swaps it for the
-//! CRISP/Enclave-defined `H_to_curve("siwq-tax-id-v2" || tax_id_bytes)`
-//! once `fhe-ops` pins the BFV encoding.
+//! The 165 B header layout is a **frozen ABI** baked into the
+//! pre-compiled p7s circuit. Every constant below mirrors
+//! `longfellow`'s `p7s_zk::layout`.
 
 use sha2::{Digest, Sha256};
 
-use crate::{outputs, P7sError, P7sWitness};
+use crate::{P7sError, P7sWitness};
 
 // ── Frozen v17 blob ABI (mirror of longfellow `p7s_zk::layout`) ──────
 // Any change here MUST be matched in longfellow's `layout.rs` and the
 // pre-compiled circuit.
 
 /// Wire-format schema version baked into both blobs (v17 —
-/// CRISP/FHE-eligibility: `enroll_nullifier` slot is repurposed as
-/// `tax_id_commitment`; layout is reshuffled so `issuer_pk` precedes
-/// the commitment).
+/// CRISP-canonical FHE-eligibility: `enroll_nullifier` slot is
+/// repurposed as `tax_id_ct_digest`; BFV ciphertext rides in a
+/// 362_526-byte tail after the 165 B header).
 const BLOB_SCHEMA_VERSION: u32 = 17;
 /// Padded `context_bytes` length.
 const CONTEXT_MAX_BYTES: usize = 32;
@@ -57,34 +57,65 @@ const NONCE_BYTES: usize = 32;
 /// cut-over only repurposes a public-output slot — no witness-side
 /// fields change.
 pub const WITNESS_BLOB_LEN: usize = 4912;
-/// Serialized public-blob length (v17): `4 schema | 32 context_hash |
-/// 32 nonce | 65 issuer_pk | 32 tax_id_commitment` = 165 B (unchanged
-/// from v16; the `enroll_nullifier` slot is repurposed and moves to
-/// the trailing position).
-pub const PUBLIC_BLOB_LEN: usize = 165;
 
-/// Serialize a parsed [`P7sWitness`] into the `(witness_blob,
-/// public_blob)` byte pair the Longfellow p7s v17 prover consumes.
+/// v17 public-blob **header** length: the in-circuit prefix the
+/// Longfellow circuit consumes. `4 schema | 32 context_hash |
+/// 32 nonce | 65 issuer_pk | 32 tax_id_ct_digest` = 165 B.
+pub const PUBLIC_BLOB_HEADER_LEN: usize = 165;
+
+/// v17 BFV-`tax_id_ciphertext` tail length, in bytes. Pinned by
+/// `fhe-ops` Task 3 (`1fef804`) for Enclave's `SecureThreshold8192`
+/// parameter set (poly degree 8192, plaintext modulus `t = 2^17`,
+/// 6-moduli ciphertext modulus). Verified against the vendored
+/// Enclave wasm shim; deterministic in BFV params.
+pub const TAX_ID_CIPHERTEXT_LEN: usize = 362_526;
+
+/// Serialized public-blob length (v17 total): 165 B header +
+/// 362_526 B BFV ciphertext tail = 362,691 B (~354 KiB). Hard-fork
+/// jump from v16's 165 B total.
+pub const PUBLIC_BLOB_LEN: usize = PUBLIC_BLOB_HEADER_LEN + TAX_ID_CIPHERTEXT_LEN;
+
+/// Serialize a parsed [`P7sWitness`] + browser-produced BFV
+/// `tax_id_ciphertext` into the `(witness_blob, public_blob)` byte
+/// pair the Longfellow p7s v17 prover consumes.
 ///
 /// `to_v17_blobs` is purely a re-layout: it slices witnessed byte
 /// ranges out of `witness.p7s_bytes`, translates the absolute offsets
 /// into the circuit's relative form, DER-decodes the two ECDSA
-/// signatures into raw `(r, s)` scalars, and hashes `signed_content` /
-/// `context` for the digests the public statement carries. The public
-/// blob also carries the host-extracted `issuer_pk` (v14 off-circuit
-/// anchor redesign) and the v17 `tax_id_commitment` — a placeholder
-/// computed via `outputs::enroll_nullifier_v13(stable_id)` until Task
-/// 4 swaps it for the CRISP/Enclave-defined hash-to-curve construction.
+/// signatures into raw `(r, s)` scalars, hashes `signed_content` /
+/// `context` for the digests the public statement carries, and
+/// derives the in-circuit `tax_id_ct_digest = SHA-256(tax_id_ciphertext)`
+/// for the v17 commitment slot. The public blob carries the
+/// host-extracted `issuer_pk` (v14 off-circuit anchor redesign), the
+/// 32-byte digest, and the BFV ciphertext tail (362_526 B) the IdP
+/// forwards verbatim to the ciphernode committee.
 ///
 /// It performs **no** cryptographic verification — `build_witness`
-/// already validated the credential.
+/// already validated the credential — and **no** sanity-checks the
+/// ciphertext bytes themselves: the caller is responsible for the
+/// BFV-encryption step (browser-side Enclave wasm).
 ///
 /// # Errors
 /// Returns [`P7sError::Blob`] if any witnessed range falls outside the
-/// p7s bytes or a fixed-size field overflows its frozen circuit bound,
-/// and [`P7sError::BadSignature`] if either ECDSA signature fails to
+/// p7s bytes, a fixed-size field overflows its frozen circuit bound,
+/// or `tax_id_ciphertext.len() != TAX_ID_CIPHERTEXT_LEN`; and
+/// [`P7sError::BadSignature`] if either ECDSA signature fails to
 /// DER-decode.
-pub fn to_v17_blobs(witness: &P7sWitness) -> Result<(Vec<u8>, Vec<u8>), P7sError> {
+pub fn to_v17_blobs(
+    witness: &P7sWitness,
+    tax_id_ciphertext: &[u8],
+) -> Result<(Vec<u8>, Vec<u8>), P7sError> {
+    // v17 BFV ciphertext is exactly TAX_ID_CIPHERTEXT_LEN bytes
+    // (`SecureThreshold8192`). Reject any drift here rather than
+    // assemble a blob the longfellow parser will refuse.
+    if tax_id_ciphertext.len() != TAX_ID_CIPHERTEXT_LEN {
+        return Err(blob_err(format!(
+            "tax_id_ciphertext length {} != expected v17 length {}",
+            tax_id_ciphertext.len(),
+            TAX_ID_CIPHERTEXT_LEN
+        )));
+    }
+
     let p7s = &witness.p7s_bytes;
     let o = &witness.offsets;
 
@@ -95,7 +126,11 @@ pub fn to_v17_blobs(witness: &P7sWitness) -> Result<(Vec<u8>, Vec<u8>), P7sError
     let nonce_hex = slice(p7s, o.json_nonce_start, o.json_nonce_len, "json_nonce")?;
     let cert_sig_der = slice(p7s, o.cert_sig_start, o.cert_sig_len, "cert_sig")?;
     let content_sig_der = slice(p7s, o.content_sig_start, o.content_sig_len, "content_sig")?;
-    let stable_id = slice(p7s, o.subject_sn_start, o.subject_sn_len, "subject_sn")?;
+    // v17 dropped the in-circuit placeholder derivation from the
+    // serialNumber; the digest now comes from SHA-256(tax_id_ciphertext).
+    // The serialNumber is still witnessed (invariant 7) but isn't
+    // consumed at the blob-serializer layer any more.
+    let _stable_id = slice(p7s, o.subject_sn_start, o.subject_sn_len, "subject_sn")?;
 
     // Exact-length JSON hex fields the circuit hard-codes.
     expect_len(nonce_hex.len(), NONCE_HEX_LEN, "json_nonce hex")?;
@@ -158,20 +193,23 @@ pub fn to_v17_blobs(witness: &P7sWitness) -> Result<(Vec<u8>, Vec<u8>), P7sError
     // ── public blob ──────────────────────────────────────────────────
     let context_hash: [u8; 32] = Sha256::digest(&witness.context).into();
     let nonce = decode_hex::<NONCE_BYTES>(nonce_hex, "json_nonce")?;
-    // v17 placeholder — Task 4 swaps for
-    // `H_to_curve("siwq-tax-id-v2" || tax_id_bytes)` once `fhe-ops`
-    // pins the BFV plaintext-ring encoding. Same 32-byte slot v16's
-    // `enroll_nullifier` occupied; layout-wise it moves to the tail.
-    let tax_id_commitment = outputs::enroll_nullifier_v13(stable_id);
+    // v17 (CRISP-canonical): the digest is SHA-256 of the BFV
+    // ciphertext the browser computed under the committee pubkey. The
+    // in-circuit SHA-256 binding lives in the C++ circuit (Task 2);
+    // here we just emit the bytes the proof commits to.
+    let tax_id_ct_digest: [u8; 32] = Sha256::digest(tax_id_ciphertext).into();
 
     let mut p = Vec::with_capacity(PUBLIC_BLOB_LEN);
     p.extend_from_slice(&BLOB_SCHEMA_VERSION.to_le_bytes());
     p.extend_from_slice(&context_hash);
     p.extend_from_slice(&nonce);
-    // v17 layout: issuer_pk precedes tax_id_commitment (was the other
-    // way around in v16's `… nonce | enroll_nullifier | issuer_pk`).
+    // v17 layout: issuer_pk precedes tax_id_ct_digest, which precedes
+    // the BFV ciphertext tail.
     p.extend_from_slice(&witness.issuer_pk);
-    p.extend_from_slice(&tax_id_commitment);
+    p.extend_from_slice(&tax_id_ct_digest);
+    // 165 B header sanity check before the tail is appended.
+    debug_assert_eq!(p.len(), PUBLIC_BLOB_HEADER_LEN);
+    p.extend_from_slice(tax_id_ciphertext);
     if p.len() != PUBLIC_BLOB_LEN {
         return Err(blob_err(format!(
             "public blob length {} != {PUBLIC_BLOB_LEN}",
@@ -334,17 +372,19 @@ mod tests {
             + 32 + 32 // content (r, s)
             + 4 + 4; // sn / dn offsets
         assert_eq!(witness, WITNESS_BLOB_LEN);
-        // Public blob (v17): `4 schema | 32 context_hash | 32 nonce |
-        // 65 issuer_pk | 32 tax_id_commitment` = 165 B.
-        let public = 4 + 32 + NONCE_BYTES + 65 /* issuer_pk */ + 32 /* tax_id_commitment */;
-        assert_eq!(public, PUBLIC_BLOB_LEN);
-        assert_eq!(PUBLIC_BLOB_LEN, 165);
+        // Public blob (v17 header): `4 schema | 32 context_hash |
+        // 32 nonce | 65 issuer_pk | 32 tax_id_ct_digest` = 165 B.
+        let header = 4 + 32 + NONCE_BYTES + 65 /* issuer_pk */ + 32 /* tax_id_ct_digest */;
+        assert_eq!(header, PUBLIC_BLOB_HEADER_LEN);
+        assert_eq!(PUBLIC_BLOB_HEADER_LEN, 165);
+        // v17 total: header + BFV ciphertext tail.
+        assert_eq!(PUBLIC_BLOB_LEN, 165 + 362_526);
+        assert_eq!(PUBLIC_BLOB_LEN, 362_691);
     }
 
-    /// v17 layout regression — a synthetic 165-byte blob with the
-    /// commitment slot painted `0xCC` carries the value in the
-    /// trailing 32-byte slot, and the issuer_pk SEC1 tag sits at
-    /// offset 4 + 32 + 32.
+    /// v17 layout regression — the schema/header byte offsets match
+    /// the spec layout; the digest slot sits at offset 133 and the
+    /// ciphertext tail starts at offset 165.
     /// Parser-roundtrip is exercised in
     /// `crates/longfellow/tests/p7s_v17_public_blob_layout.rs`
     /// (kept on the longfellow side to avoid a p7s → longfellow
@@ -352,13 +392,15 @@ mod tests {
     #[test]
     fn v17_public_blob_field_offsets_match_spec_layout() {
         // `4 schema | 32 context_hash | 32 nonce | 65 issuer_pk |
-        //  32 tax_id_commitment` = 165 B.
+        //  32 tax_id_ct_digest | 362_526 tax_id_ciphertext` = 362_691 B.
         let schema_off = 0;
         let context_hash_off = schema_off + 4;
         let nonce_off = context_hash_off + 32;
         let issuer_pk_off = nonce_off + NONCE_BYTES;
-        let commitment_off = issuer_pk_off + 65;
-        assert_eq!(commitment_off + 32, PUBLIC_BLOB_LEN);
-        assert_eq!(commitment_off, 133);
+        let digest_off = issuer_pk_off + 65;
+        let tail_off = digest_off + 32;
+        assert_eq!(digest_off, 133);
+        assert_eq!(tail_off, PUBLIC_BLOB_HEADER_LEN);
+        assert_eq!(tail_off + TAX_ID_CIPHERTEXT_LEN, PUBLIC_BLOB_LEN);
     }
 }

@@ -16,8 +16,8 @@ fixtures/
     ├── testanchor-a-binding.qkb.p7s   ← v16 anchor-A synthetic source (2-cert)
     ├── blobs/                             ← v16 witness/public/proof blob bytes
     │   ├── testanchor_a_witness.bin   ← 4912 B; parses via p7s_zk
-    │   ├── testanchor_a_public.bin    ← 165 B; parses via p7s_zk
-    │   └── testanchor_a_proof.bin     ← sample v16 proof (non-golden)
+    │   ├── testanchor_a_public.bin    ← v17: 362_691 B (165 B header + 362_526 B BFV ciphertext tail); parses via p7s_zk
+    │   └── testanchor_a_proof.bin     ← sample v17 proof (non-golden)
     └── reference/
         ├── czo-test-testsigner.p7s        ← CZO QTSP reference signer
         └── hu-microsec-mic-1.p7s          ← Hungarian Microsec reference
@@ -77,7 +77,7 @@ public) blob pair under `blobs/` is uniquely determined by that source.
 #### Regenerating
 
 ```sh
-cargo test -p longfellow --release --test p7s_v16_blob_kat -- \
+cargo test -p longfellow --release --test p7s_v17_blob_kat -- \
     --ignored --exact regenerate_golden_blobs
 ```
 

@@ -98,17 +98,22 @@ fn build_valid_witness_blob() -> Vec<u8> {
 }
 
 fn build_valid_public_blob() -> Vec<u8> {
-    let mut blob = Vec::with_capacity(256);
+    use sha2::{Digest, Sha256};
+    let mut blob = Vec::with_capacity(PUBLIC_BLOB_LEN);
     blob.extend_from_slice(&BLOB_SCHEMA_VERSION.to_le_bytes());
     blob.extend_from_slice(&[0u8; 32]);
     blob.extend_from_slice(&[0u8; NONCE_BYTES]);
-    // v17 layout: issuer_pk before tax_id_commitment (was the other
-    // way around in v16). The 65-byte SEC1 issuer_pk's first byte
-    // must be the 0x04 uncompressed-point tag.
+    // v17 layout: issuer_pk before tax_id_ct_digest. The 65-byte
+    // SEC1 issuer_pk's first byte must be the 0x04 uncompressed-point
+    // tag.
     let mut issuer_pk = [0u8; PK_BYTES];
     issuer_pk[0] = 0x04;
     blob.extend_from_slice(&issuer_pk);
-    blob.extend_from_slice(&[0u8; TAX_ID_COMMITMENT_LEN]);
+    // v17 BFV ciphertext tail + matching digest.
+    let ciphertext = vec![0u8; TAX_ID_CIPHERTEXT_LEN];
+    let digest: [u8; 32] = Sha256::digest(&ciphertext).into();
+    blob.extend_from_slice(&digest);
+    blob.extend_from_slice(&ciphertext);
     blob
 }
 
@@ -200,11 +205,15 @@ fn witness_rejects_first_byte_not_a0() {
 
 #[test]
 fn public_round_trip() {
+    use sha2::{Digest, Sha256};
     let blob = build_valid_public_blob();
     let parsed = parse_public_blob(&blob).expect("minimal valid public must parse");
     assert_eq!(parsed.issuer_pk[0], 0x04, "issuer_pk SEC1 tag");
     assert_eq!(parsed.context_hash, [0u8; 32]);
-    assert_eq!(parsed.tax_id_commitment, [0u8; TAX_ID_COMMITMENT_LEN]);
+    // Digest matches SHA-256 of the all-zero ciphertext tail.
+    let expected: [u8; 32] = Sha256::digest([0u8; TAX_ID_CIPHERTEXT_LEN]).into();
+    assert_eq!(parsed.tax_id_ct_digest, expected);
+    assert_eq!(parsed.tax_id_ciphertext.len(), TAX_ID_CIPHERTEXT_LEN);
 }
 
 #[test]
@@ -243,12 +252,16 @@ fn public_rejects_trailing_bytes() {
 }
 
 #[test]
-fn public_blob_length_is_165() {
-    // v17 public blob is 165 bytes (4 schema + 32 ctx_hash + 32 nonce
-    // + 65 issuer_pk + 32 tax_id_commitment). The 32-byte slot v16
-    // allocated to `enroll_nullifier` is repurposed and moves to the
-    // trailing position.
-    assert_eq!(build_valid_public_blob().len(), 165);
+fn public_blob_length_is_362691() {
+    // v17 public blob is 362_691 bytes: a 165 B header (4 schema +
+    // 32 ctx_hash + 32 nonce + 65 issuer_pk + 32 tax_id_ct_digest)
+    // followed by a 362_526 B BFV ciphertext tail. The 32-byte slot
+    // v16 allocated to `enroll_nullifier` is repurposed and moves to
+    // the in-header trailing position; the BFV ciphertext appended
+    // after it is bound by digest equality.
+    assert_eq!(build_valid_public_blob().len(), PUBLIC_BLOB_LEN);
+    assert_eq!(PUBLIC_BLOB_LEN, 362_691);
+    assert_eq!(PUBLIC_BLOB_HEADER_LEN, 165);
 }
 
 /// Stub Ligero parameters good enough to exercise the constructor's

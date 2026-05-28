@@ -15,7 +15,10 @@ mod parser;
 mod verify;
 mod witness;
 
-pub use blob::{to_v17_blobs, PUBLIC_BLOB_LEN, WITNESS_BLOB_LEN};
+pub use blob::{
+    to_v17_blobs, PUBLIC_BLOB_HEADER_LEN, PUBLIC_BLOB_LEN, TAX_ID_CIPHERTEXT_LEN,
+    WITNESS_BLOB_LEN,
+};
 pub use outputs::{compute_outputs, enroll_nullifier_v12, enroll_nullifier_v13};
 pub use verify::host_verify;
 pub use witness::{

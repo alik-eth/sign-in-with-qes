@@ -96,15 +96,17 @@ pub fn p7s_verify_v12_fixture(proof: &[u8]) -> Result<(), JsError> {
 /// statement it attests to.
 ///
 /// `public_blob` is the canonical, schema-versioned input the server
-/// re-verifies the proof against; `nonce` / `tax_id_commitment` are
-/// the individual public outputs already decoded out of it for the UI.
-/// All getters return owned `Uint8Array`-backed buffers.
+/// re-verifies the proof against; it is now 362_691 bytes (165 B
+/// header + 362_526 B BFV ciphertext tail). The `nonce` /
+/// `tax_id_ct_digest` / `issuer_pk` getters surface the individual
+/// public outputs the UI displays without parsing the blob. All
+/// getters return owned `Uint8Array`-backed buffers.
 #[wasm_bindgen]
 pub struct P7sProveResult {
     proof: Vec<u8>,
     public_blob: Vec<u8>,
     nonce: Vec<u8>,
-    tax_id_commitment: Vec<u8>,
+    tax_id_ct_digest: Vec<u8>,
     issuer_pk: Vec<u8>,
 }
 
@@ -117,7 +119,10 @@ impl P7sProveResult {
     }
 
     /// Canonical v17 public blob — the statement the server verifies
-    /// the proof against (`crate::p7s_zk::verify_v12`).
+    /// the proof against (`crate::p7s_zk::verify_v12`). 362_691 bytes
+    /// (165 B header + 362_526 B BFV ciphertext tail). The ciphertext
+    /// tail lives at bytes `[165..]` for callers that want to slice it
+    /// without re-parsing.
     #[wasm_bindgen(getter)]
     pub fn public_blob(&self) -> Vec<u8> {
         self.public_blob.clone()
@@ -129,13 +134,13 @@ impl P7sProveResult {
         self.nonce.clone()
     }
 
-    /// v17 `tax_id_commitment` (32 bytes) — the FHE-eligibility
-    /// commitment to `H(tax_id)` the ciphernode committee re-checks
-    /// against its enrollment registry. Replaces v16's
-    /// `enroll_nullifier` getter.
+    /// v17 `tax_id_ct_digest` (32 bytes) — `SHA-256(tax_id_ciphertext)`,
+    /// the in-circuit commitment to the BFV ciphertext the browser
+    /// produced under the ciphernode committee's public key. Replaces
+    /// v16's `enroll_nullifier` getter.
     #[wasm_bindgen(getter)]
-    pub fn tax_id_commitment(&self) -> Vec<u8> {
-        self.tax_id_commitment.clone()
+    pub fn tax_id_ct_digest(&self) -> Vec<u8> {
+        self.tax_id_ct_digest.clone()
     }
 
     /// Issuer/root public key (65-byte SEC1 `04 || X || Y`) — a v14
@@ -152,24 +157,34 @@ impl P7sProveResult {
 ///
 /// Unlike [`p7s_prove_v12_fixture`] — which proves an embedded fixture
 /// — this builds the witness from caller-supplied bytes: it parses the
-/// `.p7s` via the `p7s` crate, serializes the v17 witness/public blob
-/// pair, runs the prover, and returns the proof alongside the public
+/// `.p7s` via the `p7s` crate, takes the BFV `tax_id_ciphertext` the
+/// browser produced under the ciphernode committee's public key,
+/// serializes the v17 witness/public blob pair (header + ciphertext
+/// tail), runs the prover, and returns the proof alongside the public
 /// statement.
 ///
 /// @param {Uint8Array} p7s_bytes - Raw PKCS#7/CMS `.p7s` DER bytes.
 /// @param {Uint8Array} challenge - The verifier-chosen context. Must
 ///   equal the `context` field of the QES-signed binding JSON.
+/// @param {Uint8Array} tax_id_ciphertext - The BFV ciphertext of
+///   `H(tax_id)` under the ciphernode committee's public key,
+///   produced browser-side. Exactly 362_526 bytes for the pinned
+///   Enclave `SecureThreshold8192` parameter set.
 /// @returns {P7sProveResult}
 #[wasm_bindgen(skip_jsdoc)]
-pub fn p7s_prove(p7s_bytes: &[u8], challenge: &[u8]) -> Result<P7sProveResult, JsError> {
+pub fn p7s_prove(
+    p7s_bytes: &[u8],
+    challenge: &[u8],
+    tax_id_ciphertext: &[u8],
+) -> Result<P7sProveResult, JsError> {
     // 1. Parse the `.p7s` and build the offsets-based witness. v14
     //    (off-circuit anchor redesign): the host parser extracts the
     //    issuer/root pubkey from the issuer cert in the p7s itself.
     let witness = p7s::build_witness(p7s_bytes, challenge)
         .map_err(|e| JsError::new(&format!("build_witness: {e}")))?;
 
-    // 2. Serialize the witness into the v17 witness/public blob pair.
-    let (witness_blob, public_blob) = p7s::to_v17_blobs(&witness)
+    // 2. Serialize witness + ciphertext into the v17 blob pair.
+    let (witness_blob, public_blob) = p7s::to_v17_blobs(&witness, tax_id_ciphertext)
         .map_err(|e| JsError::new(&format!("blob serialization: {e}")))?;
 
     // 3. Run the Longfellow prover over the blob pair.
@@ -184,7 +199,7 @@ pub fn p7s_prove(p7s_bytes: &[u8], challenge: &[u8]) -> Result<P7sProveResult, J
         proof,
         public_blob,
         nonce: parsed.nonce.to_vec(),
-        tax_id_commitment: parsed.tax_id_commitment.to_vec(),
+        tax_id_ct_digest: parsed.tax_id_ct_digest.to_vec(),
         issuer_pk: parsed.issuer_pk.to_vec(),
     })
 }
